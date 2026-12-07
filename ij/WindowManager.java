@@ -23,6 +23,7 @@ public class WindowManager {
 	private static Window frontTable;
 	private static Frame frontFrame;
 	private static Hashtable tempImageTable = new Hashtable();
+	private static final Object closeAllLock = new Object(); // only one closeAllWindows at a time
 	
 	private WindowManager() {
 	}
@@ -449,8 +450,16 @@ public class WindowManager {
 		//System.out.println("Set window(F): "+(win!=null?win.getTitle():"null"));
     }
     
-	/** Closes all windows. Stops and returns false if an image or Editor "save changes" dialog is canceled. */
-	public synchronized static boolean closeAllWindows() {
+	/** Closes all windows. Stops and returns false if an image or Editor "save changes" dialog is canceled.
+	 *  Not synchronized on WindowManager.class: closing waits for the event dispatch thread
+	 *  (dispose, "save changes?" dialogs), which may need that lock (deadlock) */
+	public static boolean closeAllWindows() {
+		synchronized(closeAllLock) {
+			return closeAllWindows2();
+		}
+	}
+
+	private static boolean closeAllWindows2() {
 		Prefs.closingAll = true;
 		while (imageList.size()>0) {
 			if (!((ImageWindow)imageList.get(0)).close()) {
@@ -569,10 +578,7 @@ public class WindowManager {
 			Object win = nonImageList.get(i);
 			String title = win instanceof Frame?((Frame)win).getTitle():((Dialog)win).getTitle();
 			if (menuItemLabel.equals(title)) {
-				if (win instanceof Frame)
-					toFront((Frame)win);
-				else
-					((Dialog)win).toFront();
+				toFront((Window)win);
 				((CheckboxMenuItem)item).setState(false);
 				if (IJ.recording() && !IJ.isMacro())
 					Recorder.record("selectWindow", title);
@@ -630,18 +636,19 @@ public class WindowManager {
 		IJ.log(" ");
     }
     
+	/** De-iconifies the frame if required and brings it to the front.
+	 *  May be called from any thread; done on the event dispatch thread (see Enqueuer),
+	 *  i.e., possibly later. */
     public static void toFront(Frame frame) {
-		if (frame==null) return;
-		if (frame.getState()==Frame.ICONIFIED)
-			frame.setState(Frame.NORMAL);
-		frame.toFront();
+		toFront((Window)frame);
 	}
-	
+
+	/** De-iconifies the window (if a Frame) if required and brings it to the front.
+	 *  May be called from any thread; done on the event dispatch thread (see Enqueuer),
+	 *  i.e., possibly later. */
 	public static void toFront(Window window) {
 		if (window==null) return;
-		if (window instanceof Frame && ((Frame)window).getState()==Frame.ICONIFIED)
-			((Frame)window).setState(Frame.NORMAL);
-		window.toFront();
+		Enqueuer.toFront(window);
 	}
 	    
 }
