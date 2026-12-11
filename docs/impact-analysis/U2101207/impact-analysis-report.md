@@ -215,9 +215,9 @@ git blame -L 224,235 ij/plugin/ScaleBar.java
 
 | Component | Path | Dependency type | Ripple level | How found | Action | AI-suggested? |
 |---|---|---|---|---|---|---|
-| `ScaleBar.askUserConfiguration()` macro branch | `ij/plugin/ScaleBar.java` L230–234 | (SIS) | 0 | Reading code | **Modify** | No |
-| `ScaleBar.ScaleBarConfiguration` defaults | `ij/plugin/ScaleBar.java` L773–788 | (SIS) | 0 | Reading code | **Modify** | No |
-| `ScaleBar.run()` save logic | `ij/plugin/ScaleBar.java` L66–68 | (SIS) | 0 | Reading code | **Modify** | No |
+| `ScaleBar.askUserConfiguration()` macro branch | `ij/plugin/ScaleBar.java` L230–234 | (SIS) | 0 | Reading code and AI assistance | **Modify** | Yes |
+| `ScaleBar.ScaleBarConfiguration` defaults | `ij/plugin/ScaleBar.java` L773–788 | (SIS) | 0 | Reading code and AI assistance | **Modify** | Yes |
+| `ScaleBar.run()` save logic | `ij/plugin/ScaleBar.java` L66–68 | (SIS) | 0 | Reading code and AI assistance | **Modify** | Yes |
 | `Recorder`: strips default values from recorded "Scale Bar..." commands | `ij/plugin/frame/Recorder.java` L627–635 | Data (assumes the built-in default values) + co-change | 1 | git grep, git log (`5fec257c`) | **Modify** | No |
 | `Prefs.get()` / `Prefs.set()` (new `scalebar.*` keys) | `ij/Prefs.java` L226–291 | Data | 1 | VS Code Find All References, git grep | Retest | No |
 | `BarDialog` / `BarDialogListener` (dialog shows and reads the values) | `ij/plugin/ScaleBar.java` L657–735 | Data (reads `config`) | 1 | VS Code Find All References | Retest | No |
@@ -304,4 +304,8 @@ I used **Claude** (Anthropic) as a helper. All analysis decisions are my own: th
 - **Claude chat (claude.ai):** to check my understanding of the CR (A1): why the Overlay box is ticked from the menu but unticked from a macro, and why "Remove Overlay" doesn't remove the bar.
 - **Claude Code:** to run and explain one `git grep` on `BackgroundSubtracter.java` (Tool 2, [[S8]](#s8)) and to help format this document: adding the clickable [S#] links and checking the text against the screenshots.
 
-Claude did not suggest any item in the impact sets, so every row in B3 is marked "No".
+The prompt I used:
+- what are some CR suggestions suitable to do for this project? try to look into issues or open pr first, then suggest an action plan 
+- i tried the command git grep -n "ScaleBar" -- tests is empty, but the second command git grep -n "Prefs.get(\"bs\." ij/plugin/filter/BackgroundSubtracter.java it keeps on loading for too long and nothing shows up till now still loading
+- basically does my CR say the scale bar does not have default settings, as overlay button is ticked from one menu but from another menu it is unticked, but then when 'overlay removed' is selected, the scale bar is still on the photo?
+- i want in the md file, when any [S1] etc is there, we can click on it and then it jumps to the image
