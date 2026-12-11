@@ -1,0 +1,33 @@
+flowchart TD
+  P["Prefs.java"]:::sis
+  O["Options.java"]:::sis
+  PR["IJ_Props.txt"]:::sis
+  IJ["ImageJ.run()"]:::l1
+  UP["ImageJ_Updater.run()"]:::l1
+  ME["Menus.addSubMenu()"]:::l1
+  RP["IJ.runPlugIn()"]:::l1
+  OT["OtherInstance"]:::l1
+  SV["Analyzer, ParticleAnalyzer, ImportDialog, PlotWindow, NewImage"]:::l1
+  CM["Commands.run quit"]:::l2
+  FN["Functions.java"]:::l2
+  MA["FloodFillTool and Overlay Editing Tools macros"]:::l2
+  AP["ImageJApplet"]:::fp
+  BO["BrushTool.Options"]:::fp
+  TP["Third-party plugins and macros with pref. keys"]:::dis
+  P --> IJ
+  P --> UP
+  P --> OT
+  P --> SV
+  P --> FN
+  P --> MA
+  PR --> ME
+  O --> RP
+  IJ --> CM
+  CM -.-> AP
+  O -.-> BO
+  P -.-> TP
+  classDef sis fill:#f8b4b4,stroke:#c00
+  classDef l1 fill:#fff3b0,stroke:#b8a000
+  classDef l2 fill:#b9d8ff,stroke:#1f6fbf
+  classDef fp fill:#eee,stroke:#888,stroke-dasharray:5 3
+  classDef dis fill:#e5d0ff,stroke:#7a3fb8,stroke-dasharray:2 2

@@ -1,0 +1,37 @@
+---
+title: "B4: PDG of Prefs.savePreferences() (Prefs.java 491-544)"
+---
+flowchart TD
+  S1["S1: prefs = new Properties()<br/>line 495"]
+  S2["S2: collect settings into prefs<br/>prefs.put, saveOptions, Menus.savePreferences ...<br/>lines 496-520"]
+  S3["S3: prefsDir = getPrefsDir()<br/>line 521"]
+  S4["S4: path = prefsDir + separator + PREFS_NAME<br/>line 522"]
+  S5["S5: create .imagej folder if missing<br/>lines 523-526"]
+  F["resetPreferences (static field)<br/>line 215"]
+  P1{"P1: if resetPreferences<br/>line 527"}
+  S6["S6: delete IJ_Prefs.txt, resetPreferences = false<br/>lines 528-532"]
+  S7["S7: savePrefs(prefs, path)<br/>line 534"]
+  IM["importPending flag NEW"]
+  P2{"P2 NEW: if importPending"}
+
+  S1 --> S2
+  S2 --> S7
+  S3 --> S4
+  S3 --> S5
+  S4 --> S6
+  S4 --> S7
+  F --> P1
+  IM --> P2
+
+  P1 -. true .-> S6
+  P1 -. false .-> P2
+  P2 -. false .-> S7
+
+  subgraph Key
+    K1["solid arrow = data dependency"]
+    K2["dashed arrow = control dependency"]
+    K3["dashed red = added by the CR"]:::new
+  end
+
+  classDef new stroke:#d33,stroke-dasharray:5 3,color:#d33
+  class IM,P2 new

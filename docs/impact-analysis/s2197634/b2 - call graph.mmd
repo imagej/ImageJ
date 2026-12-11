@@ -1,0 +1,18 @@
+flowchart LR
+  Q["File > Quit"] --> C["Commands.run quit<br/>Commands.java:45"]
+  C --> IQ["ImageJ.quit()<br/>ImageJ.java:704"]
+  IQ --> IR["ImageJ.run()<br/>ImageJ.java:828"]
+  IR --> SP["Prefs.savePreferences()<br/>Prefs.java:491"]
+  UP["ImageJ_Updater.run()<br/>line 78"] --> SP
+  SP --> SPS["Prefs.savePrefs()<br/>line 683"]
+  SP --> RF["resetPreferences check<br/>lines 527-534"]
+  MN["Edit > Options menu<br/>IJ_Props.txt"] -. reflection .-> RP["IJ.runPlugIn()<br/>Class.forName"]
+  RP -.-> OR["Options.run()"]
+  OR --> RS["Options.reset()"]
+  OR -.-> EX["export branch NEW"]
+  OR -.-> IM["import branch NEW"]
+  EX -.-> EP["Prefs.exportPreferences() NEW"]
+  IM -.-> IP["Prefs.importPreferences() NEW"]
+  EP -.-> SP
+  classDef new stroke:#d33,stroke-dasharray:5 3,color:#d33
+  class EX,IM,EP,IP new
