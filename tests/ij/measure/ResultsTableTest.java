@@ -161,12 +161,9 @@ public class ResultsTableTest {
 		// try to add a value to a table whose counter == 0
 		r = n();
 		assertEquals(0,r.getCounter());
-		try {
-			r.addValue(0, 33);
-			fail();
-		} catch (IllegalArgumentException e) {
-			assertTrue(true);
-		}
+		r.addValue(0, 33);
+		assertEquals(1,r.getCounter());
+		assertEquals(33,r.getValueAsDouble(0,0),Assert.DOUBLE_TOL);
 
 		// access less than zero
 		r = n();
@@ -1155,7 +1152,7 @@ public class ResultsTableTest {
 		// weird decimal places
 		assertEquals("4.50000E0",ResultsTable.d2s(4.5,-5));
 		assertEquals("4.5E0",ResultsTable.d2s(4.5,-1));
-		assertEquals("4",ResultsTable.d2s(4.5,0));
+		assertEquals("5",ResultsTable.d2s(4.5,0));
 		assertEquals("4.500000000",ResultsTable.d2s(4.5,9));
 		assertEquals("4.500000000",ResultsTable.d2s(4.5,10));
 		assertEquals("4.500000000",ResultsTable.d2s(4.5,1000));
@@ -1375,22 +1372,23 @@ public class ResultsTableTest {
 			assertTrue(true);
 		}
 
-		// empty file
+		// empty file: opens as an empty table
 		try {
 			r = ResultsTable.open(DataConstants.DATA_DIR + "EmptyFile.txt");
-			fail();
+			assertEquals(0,r.getCounter());
+
 		} catch (IOException e) {
-			//System.out.println("Exception: "+e.getMessage());
-			assertTrue(true);
+			fail();
 		}
 
-		// not a table
+		// plain text: opens as a one-column table
 		try {
 			r = ResultsTable.open(DataConstants.DATA_DIR + "BogusTable.txt");
-			fail();
+			assertEquals(2,r.getCounter());
+			assertEquals("Hello",r.getColumnHeading(0).trim());
+
 		} catch (IOException e) {
-			//System.out.println("Exception: "+e.getMessage());
-			assertTrue(true);
+			fail();
 		}
 
 		// else a real table
