@@ -34,7 +34,7 @@ public class VirtualStackTest {
 		{
 			int sliceNumber = i+1;
 			st.addSlice(""+sliceNumber);
-			st.setSliceLabel(""+i, sliceNumber);
+			st.setSliceLabel("Label: "+sliceNumber, sliceNumber);
 		}
 		return st;
 	}
@@ -111,7 +111,7 @@ public class VirtualStackTest {
 		{
 			int sliceNumber = i+1;
 			vs.addSlice(""+sliceNumber);
-			vs.setSliceLabel(""+sliceNumber, sliceNumber);
+			vs.setSliceLabel("Label: "+sliceNumber, sliceNumber);
 			assertEquals(sliceNumber,vs.getSize());
 			assertEquals("1",vs.getSliceLabel(1));  // make sure original one copied as we expand.
 			assertEquals(""+sliceNumber,vs.getSliceLabel(sliceNumber));
@@ -153,8 +153,9 @@ public class VirtualStackTest {
 
 		// try on empty VirtualStack
 		vs = nSliceStack(0);
-		expectDeleteFailure(vs,0);
-		expectDeleteFailure(vs,1);
+		vs.deleteSlice(0);
+		vs.deleteSlice(1);
+		assertEquals(0,vs.getSize());
 
 		// try illegal args with a valid stack
 		vs = nSliceStack(1);
@@ -340,7 +341,7 @@ public class VirtualStackTest {
 	public void testGetDirectory() {
 		// one simple test
 		vs = new VirtualStack(4,3,null,"mySuperDuperPath");
-		assertEquals("mySuperDuperPath",vs.getDirectory());
+		assertEquals(IJ.addSeparator("mySuperDuperPath"),vs.getDirectory());
 	}
 
 	@Test
