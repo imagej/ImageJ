@@ -78,7 +78,10 @@ public class RoiTest {
 		double[] actual = roi.getFeretValues();
 		assertNotNull(actual);
 		assertEquals(16,actual.length);
-		for (int i=0; i<expected.length; i++)
+		assertEquals(16,expected.length);
+		for (int i=0; i<5; i++)
+			assertEquals(expected[i],actual[i],Assert.DOUBLE_TOL);
+		for (int i=Roi.FERET_ARRAY_POINTOFFSET; i<actual.length; i++)
 			assertEquals(expected[i],actual[i],Assert.DOUBLE_TOL);
 	}
 
@@ -395,23 +398,26 @@ public class RoiTest {
 	public void testGetFeretValues() {
 		// try a rectangle
 		roi = new Roi(2,8,14,33);
-		assertFeretValues(new double[]{35.84690,112.98872,14,2,8},roi);
+		assertFeretValues(new double[]{35.84690,112.98872,14,2,8,0,0,0,
+			2,8,16,41,16,41,2,41},roi);
 
 		// try a polyline
 		roi = new PolygonRoi(new int[]{13,7,19,22},new int[]{11,14,8,16},4,Roi.POLYLINE);
-		assertFeretValues(new double[]{15.13275,172.40536,7.53333,7,14},roi);
+		assertFeretValues(new double[]{15.13275,172.40536,7.53333,7,14,0,0,0,
+			7,14,22,16,19,8,18.00437,15.46725},roi);
 		
 		// try an oval
 		roi = new OvalRoi(4,22,88,27);
-		assertFeretValues(new double[]{88,0,27,4,35.5},roi);
+		assertFeretValues(new double[]{88,0,27,4,35.5,0,0,0,4,35.5,92,35.5,48,49,48,22},roi);
 		
 		// try an angle
 		roi = new PolygonRoi(new int[]{1,4,9},new int[]{3,17,11},3,Roi.ANGLE);
-		assertFeretValues(new double[]{14.31782,102.09476,6.14619,1,3},roi);
+		assertFeretValues(new double[]{14.31782,102.09476,6.14619,1,3,0,0,0,
+			1,3,4,17,9,11,2.99024,12.28780},roi);
 		
 		// try a point
 		roi = new PolygonRoi(new int[]{33},new int[]{14},1,Roi.POINT);
-		assertFeretValues(new double[]{0,0,0,33,14},roi);
+		assertFeretValues(new double[]{0,0,0,33,14,0,0,0,33,14,33,14,0,0,0,0},roi);
 	}
 
 	@Ignore("Reason: getFeretValues() documents calibrated FeretX/FeretY, but currently returns pixel coordinates.")
@@ -426,7 +432,8 @@ public class RoiTest {
 		ip.setCalibration(cal);
 		roi = new PolygonRoi(new int[]{6,8,10,12,14},new int[]{22,18,41,33,15},5,Roi.POLYLINE);
 		roi.setImage(ip);
-		assertFeretValues(new double[]{4.87910,10.33110,2.98386,3.60000,2.75},roi);
+		assertFeretValues(new double[]{4.87910,10.33110,2.98386,3.6,2.75,0,0,0,
+			6,22,14,15,10,41,9.48476,17.25762},roi);
 	}
 
 	@Test
