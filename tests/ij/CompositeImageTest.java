@@ -144,7 +144,7 @@ public class CompositeImageTest {
 		assertEquals(2,CompositeImage.COLOR);
 		assertEquals(3,CompositeImage.GRAYSCALE);
 		//assertEquals(4,CompositeImage.TRANSPARENT);
-		assertEquals(7,CompositeImage.MAX_CHANNELS);
+		assertEquals(8,CompositeImage.MAX_CHANNELS);
 	}
 
 	@Test
@@ -251,14 +251,14 @@ public class CompositeImageTest {
 
 		// mode == COMPOSITE and channels > MAX_CHANNELS then okay but type changes
 		st = new ImageStack(2,2);
-		for (int i = 0; i < 32; i++)
+		for (int i = 0; i < 36; i++)
 			st.addSlice(""+i,new byte[]{1,2,3,4});
 		ip = new ImagePlus("Spike",st);
-		ip.setDimensions(8,2,2);
+		ip.setDimensions(9,2,2);
 		ci = new CompositeImage(ip,CompositeImage.COMPOSITE);
 		assertNotNull(ci);
 		assertEquals(CompositeImage.COLOR,ci.getMode());  // notice - type change
-		assertArrayEquals(new int[] {2,2,8,2,2},ci.getDimensions());
+		assertArrayEquals(new int[] {2,2,9,2,2},ci.getDimensions());
 		assertTrue(ci.getOpenAsHyperStack());  // notice - TRUE HERE
 
 		// some general tests of internals...
@@ -428,10 +428,10 @@ public class CompositeImageTest {
 
 		// if channel count > MAX_CHANNELS do nothing
 		st = new ImageStack(2,2);
-		for (int i = 0; i < 24; i++)
+		for (int i = 0; i < 27; i++)
 			st.addSlice(""+i,new byte[] {1,2,3,4});
 		ImagePlus ip2 = new ImagePlus("Fred",st);
-		ip2.setDimensions(8,3,1);
+		ip2.setDimensions(9,3,1);
 		ci = new CompositeImage(ip2);
 		lut = ci.getChannelLut(1);
 		lut.min = 53;
@@ -517,6 +517,7 @@ public class CompositeImageTest {
 		assertEquals(210,ci.getProcessor(1).get(0,0));
 		assertNull(ci.img);
 		ci.updateChannelAndDraw();
+		ci.updateImage();
 		assertNotNull(ci.img);
 
 		// not a single channel (and sync true)
@@ -531,6 +532,7 @@ public class CompositeImageTest {
 		assertEquals(210,ci.getProcessor(1).get(0,0));
 		assertNull(ci.img);
 		ci.updateAllChannelsAndDraw();
+		ci.updateImage();
 		assertNotNull(ci.img);
 	}
 
@@ -646,10 +648,10 @@ public class CompositeImageTest {
 
 		// if going to mode composite and channels > MAX_CHANNELS go as COLOR
 		st = new ImageStack(2,2);
-		for (int i = 0; i < 32; i++)
+		for (int i = 0; i < 36; i++)
 			st.addSlice(""+i,new byte[]{1,2,3,4});
 		ip2 = new ImagePlus("Spike",st);
-		ip2.setDimensions(8,2,2);
+		ip2.setDimensions(9,2,2);
 		ci = new CompositeImage(ip2,CompositeImage.GRAYSCALE);
 		ci.setMode(CompositeImage.COMPOSITE);
 		assertEquals(CompositeImage.COLOR,ci.getMode());

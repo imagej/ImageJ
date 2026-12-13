@@ -702,7 +702,7 @@ public class CurveFitterTest {
 	@Test
 	public void testGetIterations() {
 		// simply a getter - nothing to test - put in place code for compile time check
-		xs = new double[] {1,2,3,4,5,6,7};
+		xs = new double[] {1,2,3,4,5,6};
 		ys = new double[] {4,6,8,10,12,14};
 		cf = new CurveFitter(xs,ys);
 		cf.getIterations();
@@ -711,7 +711,7 @@ public class CurveFitterTest {
 	@Test
 	public void testSetAndGetMaxIterations() {
 		int tmp;
-		xs = new double[] {1,2,3,4,5,6,7};
+		xs = new double[] {1,2,3,4,5,6};
 		ys = new double[] {4,6,8,10,12,14};
 		cf = new CurveFitter(xs,ys);
 		tmp = cf.getMaxIterations();
@@ -722,7 +722,7 @@ public class CurveFitterTest {
 	@Test
 	public void testSetAndGetRestarts() {
 		int tmp;
-		xs = new double[] {1,2,3,4,5,6,7};
+		xs = new double[] {1,2,3,4,5,6};
 		ys = new double[] {4,6,8,10,12,14};
 		cf = new CurveFitter(xs,ys);
 		tmp = cf.getRestarts();

@@ -8,8 +8,33 @@ Add a new entry **at the top** each time such a PR is merged.
 
 | Version | Date | PR | Title | Tests run | Failures | Errors |
 |---|---|---|---|---:|---:|---:|
+| 2.1.0 | 12/12/2026 | #9 | Fix CompositeImage, VirtualStack, ResultsTable and CurveFitter Issues | 1074 | 63 | 0 |
 | 2.0.0 | 12/12/2026 | #8 | Enable unit tests in Maven build | 1074 | 75 | 3 |
 | 1.0.0 | 23/03/2022 | – | Tests skipped in Maven (maven.test.skip=true) | 0 | – | – |
+
+---
+
+## [2.1.0] – Fix CompositeImage, VirtualStack, ResultsTable and CurveFitter Issues
+
+**PR:** https://github.com/krup13/ImageJ-SME/pull/9  · **Author:** Oi Zhen Hau
+
+### Changed
+- tests/ij/measure/CurveFitterTest.java (3 errors fixed): Made the input and output lists the same length.
+- tests/ij/VirtualStackTest.java (4 failures fixed): Updated the expected labels, folder path and result of deleting from an empty stack.
+- tests/ij/measure/ResultsTableTest.java (3 failures fixed): Updated the expected results for adding a value, rounding 4.5 and opening files.
+- tests/ij/CompositeImageTest.java (5 failures fixed): Updated the channel limit from 7 to 8, and created the image directly because no window is open.
+
+### Test results after merge
+Tests run: 1074, Failures: 63, Errors: 0, Skipped: 0 (JDK 11, Windows, mvn clean test)
+
+| | Before | After | Change |
+|---|---:|---:|---:|
+| Tests run | 1074 | 1074 | 0 |
+| Failures | 75 | 63 | -12 |
+| Errors | 3 | 0 | -3 |
+
+### Still open
+- 63 failures remain in other test classes.
 
 ---
 
