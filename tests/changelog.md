@@ -9,10 +9,44 @@ Add a new entry **at the top** each time such a PR is merged.
 
 | Version | Date | PR | Title | Tests run | Failures | Errors |
 |---|---|---|---|---:|---:|---:|
+| 2.3.0 | 14/12/2026 | #13 | CI: run unit tests on every pull request | 1078 | 43 | 0 |
 | 2.2.0 | 14/12/2026 | #11 | Improve ROI, Line, and TextRoi Unit Tests | 1078 | 43 | 0 |
 | 2.1.0 | 12/12/2026 | #9 | Fix CompositeImage, VirtualStack, ResultsTable and CurveFitter Issues | 1074 | 63 | 0 |
 | 2.0.0 | 12/12/2026 | #8 | Enable unit tests in Maven build | 1074 | 75 | 3 |
 | 1.0.0 | 23/03/2022 | – | Tests skipped in Maven (maven.test.skip=true) | 0 | – | – |
+
+---
+
+## [2.3.0] – CI: run unit tests on every pull request
+
+**PR:** https://github.com/krup13/ImageJ-SME/pull/13  · **Author:** Khaira Nafisa
+
+> **Notice for all members:** from now on, every pull request will show **1 red check** ("JUnit Test Report ❌").
+> This is expected: it comes from the tests that are still failing, not from your PR. It does **not** block merging.
+> The number of failing tests in that check should go down as each test task is merged, until it reaches 0 and the check turns green.
+> Before merging, compare the failure count with the latest entry here: it should not go up.
+
+### Added
+- .github/workflows/tests.yml: new GitHub Actions workflow that runs the unit tests (`mvn -B clean test`, JDK 11, Ubuntu, with a virtual screen via `xvfb-run`) on every pull request, on pushes to master, and on manual start.
+- The workflow posts a JUnit Test Report on each PR (Checks tab) with the number of tests run, passed, failed and skipped, and a note on each failing test.
+- The raw test reports (target/surefire-reports) are uploaded as a downloadable artifact called surefire-reports.
+
+### Not changed
+- No tests or ImageJ code were changed. build.yml (the release workflow) is unchanged.
+
+### Test results after merge
+Tests run: 1078, Failures: 43, Errors: 0, Skipped: 1 (JDK 11, Ubuntu, GitHub Actions)
+
+| | Before (#11) | After | Change |
+|---|---:|---:|---:|
+| Tests run | 1078 | 1078 | 0 |
+| Failures | 43 | 43 | 0 |
+| Errors | 0 | 0 | 0 |
+
+- No change in results: this PR only adds the CI workflow and does not change any tests.
+
+### Still open
+- 43 failures remain in other test classes (see the JUnit Test Report on any PR, or the list in [2.2.0] below).
 
 ---
 
