@@ -1,0 +1,51 @@
+name: tests
+
+# Runs the unit tests on every pull request (any target branch) and on pushes to master.
+# Separate from build.yml, which handles releases.
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  checks: write        # lets the JUnit report action post results on the PR
+  pull-requests: write # lets it add a results comment/summary
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          java-version: '11'
+          distribution: 'zulu'
+          cache: 'maven'
+
+      # xvfb-run gives the tests a virtual screen, so tests that create
+      # ImageJ windows behave like they do on a desktop.
+      # Failures do not fail this step: pom.xml sets maven.test.failure.ignore=true.
+      - name: Run unit tests
+        run: xvfb-run -a mvn -B clean test
+
+      - name: Publish test report
+        if: always()
+        uses: mikepenz/action-junit-report@v5
+        with:
+          report_paths: 'target/surefire-reports/TEST-*.xml'
+          detailed_summary: true
+          include_passed: false
+          fail_on_failure: false
+
+      - name: Upload raw test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: target/surefire-reports
