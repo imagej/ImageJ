@@ -8,9 +8,44 @@ Add a new entry **at the top** each time such a PR is merged.
 
 | Version | Date | PR | Title | Tests run | Failures | Errors |
 |---|---|---|---|---:|---:|---:|
+| 2.2.0 | 14/12/2026 | #13 | CI: run unit tests on every pull request | 1074 | 64 | – |
 | 2.1.0 | 12/12/2026 | #9 | Fix CompositeImage, VirtualStack, ResultsTable and CurveFitter Issues | 1074 | 63 | 0 |
 | 2.0.0 | 12/12/2026 | #8 | Enable unit tests in Maven build | 1074 | 75 | 3 |
 | 1.0.0 | 23/03/2022 | – | Tests skipped in Maven (maven.test.skip=true) | 0 | – | – |
+
+---
+
+## [2.2.0] – CI: run unit tests on every pull request
+
+**PR:** https://github.com/krup13/ImageJ-SME/pull/13  · **Author:** Khaira Nafisa
+
+> **Notice for all members:** from now on, every pull request will show **1 red check** ("JUnit Test Report ❌").
+> This is expected: it comes from the tests that are still failing, not from your PR. It does **not** block merging.
+> The number of failing tests in that check should go down as each test task is merged, until it reaches 0 and the check turns green.
+> Before merging, compare the failure count with the latest entry here: it should not go up.
+
+### Added
+- .github/workflows/tests.yml: new GitHub Actions workflow that runs the unit tests (`mvn -B clean test`, JDK 11, Ubuntu, with a virtual screen via `xvfb-run`) on every pull request, on pushes to master, and on manual start.
+- The workflow posts a JUnit Test Report on each PR (Checks tab) with the number of tests run, passed, failed and skipped, and a note on each failing test.
+- The raw test reports (target/surefire-reports) are uploaded as a downloadable artifact called surefire-reports.
+
+### Not changed
+- No tests or ImageJ code were changed. build.yml (the release workflow) is unchanged.
+
+### Test results after merge
+Tests run: 1074, Passed: 1010, Failed: 64, Skipped: 0 (JDK 11, Ubuntu, GitHub Actions)
+
+| | Before (#9, local) | After (CI) | Change |
+|---|---:|---:|---:|
+| Tests run | 1074 | 1074 | 0 |
+| Failures | 63 | 64 | +1 |
+| Errors | 0 | – | |
+
+- The CI report counts errors together with failures, so Errors is not shown separately.
+- The +1 is not a new bug: one test that passes on Windows fails on GitHub's Linux runner.
+
+### Still open
+- 64 failures remain in other test classes (see the JUnit Test Report on any PR).
 
 ---
 
