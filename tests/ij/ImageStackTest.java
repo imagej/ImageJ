@@ -158,25 +158,15 @@ public class ImageStackTest {
 	{
 		ByteProcessor ip;
 		
-		// stack width != processor width should throw an exception
+		// a smaller processor is padded to the stack size
 		is = new ImageStack(10,10);
 		ip = new ByteProcessor(10,1);
-		try {
-			is.addSlice("Failure 1", ip);
-			fail();
-		} catch (IllegalArgumentException e) {
-			assertTrue(true);
-		}
-
-		// stack height != processor height should throw an exception
+		is.addSlice("Short", ip);
+		assertEquals(100,((byte[])is.getPixels(1)).length);
 		is = new ImageStack(10,10);
 		ip = new ByteProcessor(1,10);
-		try {
-			is.addSlice("Failure 2", ip);
-			fail();
-		} catch (IllegalArgumentException e) {
-			assertTrue(true);
-		}
+		is.addSlice("Narrow", ip);
+		assertEquals(100,((byte[])is.getPixels(1)).length);
 
 		// otherwise it should work
 		is = new ImageStack(10,10);
@@ -544,23 +534,9 @@ public class ImageStackTest {
 		is.addSlice("c",c);
 		is.addSlice("d",d);
 
-		// if entry number < 1 should throw an exception
-		try {
-			is.getSliceLabel(0);
-			fail();
-		} catch (IllegalArgumentException e)
-		{
-			assertTrue(true);
-		}
-		
-		// if entry number > last should throw an exception
-		try {
-			is.getSliceLabel(5);
-			fail();
-		} catch (IllegalArgumentException e)
-		{
-			assertTrue(true);
-		}
+		// an entry number outside 1..size returns null
+		assertNull(is.getSliceLabel(0));
+		assertNull(is.getSliceLabel(5));
 
 		// else it should return correct labels
 		assertEquals("a",is.getSliceLabel(1));
