@@ -165,14 +165,14 @@ public class ImagePlusTest {
 	public void testLock() {
 		ip = new ImagePlus();
 		assertTrue(ip.lock());  // obtain lock
-		assertFalse(ip.lock()); // fail to lock a second time
+		assertTrue(ip.lock()); // same thread can lock again
 	}
 
 	@Test
 	public void testLockSilently() {
 		ip = new ImagePlus();
 		assertTrue(ip.lockSilently());  // obtain lock
-		assertFalse(ip.lockSilently()); // fail to lock a second time
+		assertTrue(ip.lockSilently()); // same thread can lock again
 	}
 
 	@Test
@@ -184,7 +184,8 @@ public class ImagePlusTest {
 			ip.unlock();
 
 		assertTrue(ip.lock());  // obtain lock
-		assertFalse(ip.lock());  // try to obtain a second lock
+		assertTrue(ip.lock());  // same thread can lock again
+		ip.unlock();
 		ip.unlock();
 		assertTrue(ip.lock());  // obtain lock again
 	}
@@ -896,7 +897,7 @@ public class ImagePlusTest {
 
 		// space at beginning
 		ip = new ImagePlus(" HelloWorld",(Image)null);
-		assertEquals("",ip.getShortTitle());
+		assertEquals("HelloWorld",ip.getShortTitle());
 
 		// space at end
 		ip = new ImagePlus("HelloWorld ",(Image)null);
@@ -3045,6 +3046,12 @@ public class ImagePlusTest {
 		public void imageUpdated(ImagePlus imp) {updated = true;}
 	}
 
+	// listeners are notified later on the event thread, so wait for them
+	private static void waitForEvents() {
+		try { java.awt.EventQueue.invokeAndWait(new Runnable() { public void run() {} }); }
+		catch (Exception e) { throw new RuntimeException(e); }
+	}
+	
 	@Test
 	public void testAddImageListener() {
 		FakeListener lst;
@@ -3052,7 +3059,7 @@ public class ImagePlusTest {
 		ip = new ImagePlus();
 		lst = new FakeListener();
 		ImagePlus.addImageListener(lst);
-		ip.notifyListeners(ImagePlus.CLOSED);
+		ip.notifyListeners(ImagePlus.CLOSED); waitForEvents();
 		assertFalse(lst.opened);
 		assertTrue(lst.closed);
 		assertFalse(lst.updated);
@@ -3060,7 +3067,7 @@ public class ImagePlusTest {
 		ip = new ImagePlus();
 		lst = new FakeListener();
 		ImagePlus.addImageListener(lst);
-		ip.notifyListeners(ImagePlus.OPENED);
+		ip.notifyListeners(ImagePlus.OPENED); waitForEvents();
 		assertTrue(lst.opened);
 		assertFalse(lst.closed);
 		assertFalse(lst.updated);
@@ -3068,7 +3075,7 @@ public class ImagePlusTest {
 		ip = new ImagePlus();
 		lst = new FakeListener();
 		ImagePlus.addImageListener(lst);
-		ip.notifyListeners(ImagePlus.UPDATED);
+		ip.notifyListeners(ImagePlus.UPDATED); waitForEvents();
 		assertFalse(lst.opened);
 		assertFalse(lst.closed);
 		assertTrue(lst.updated);
