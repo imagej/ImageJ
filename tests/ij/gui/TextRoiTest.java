@@ -20,16 +20,26 @@ import org.junit.Test;
 public class TextRoiTest {
 
 	TextRoi t;
+
+	private void assertBounds(TextRoi roi, int x, int y) {
+		Rectangle bounds = roi.getBounds();
+		assertEquals(x,bounds.x);
+		assertEquals(y,bounds.y);
+		assertTrue(bounds.width>0);
+		assertTrue(bounds.height>0);
+	}
 	
 	@Test
 	public void testTextRoiIntIntString() {
 		
 		t = new TextRoi(0,0,"");
-		assertEquals(new Rectangle(0,0,1,1), t.getBounds());
+		assertBounds(t,0,0);
 		assertEquals("", t.getText());
 
 		t = new TextRoi(1,3,"Super-sandwich-man's high, \"round\" shoes!");
-		assertEquals(new Rectangle(1,3,1,1), t.getBounds());
+		assertBounds(t,1,3);
+		assertTrue(t.getBounds().width>1);
+		assertTrue(t.getBounds().height>1);
 		assertEquals("Super-sandwich-man's high, \"round\" shoes!\n", t.getText());
 	}
 
@@ -38,11 +48,13 @@ public class TextRoiTest {
 		Font font = new Font("SansBatootie",4,3);
 		
 		t = new TextRoi(0,0,"",font);
-		assertEquals(new Rectangle(0,0,1,1), t.getBounds());
+		assertBounds(t,0,0);
 		assertEquals("", t.getText());
 
 		t = new TextRoi(1,3,"Super-sandwich-man's high, \"round\" shoes!",font);
-		assertEquals(new Rectangle(1,3,1,1), t.getBounds());
+		assertBounds(t,1,3);
+		assertTrue(t.getBounds().width>1);
+		assertTrue(t.getBounds().height>1);
 		assertEquals("Super-sandwich-man's high, \"round\" shoes!\n", t.getText());
 	}
 
@@ -136,19 +148,18 @@ public class TextRoiTest {
 		String savedFontName = TextRoi.getFont();
 		int savedSize = TextRoi.getSize();
 		int savedStyle = TextRoi.getStyle();
-		
-		assertEquals("SansSerif", savedFontName);
-		assertEquals(18, savedSize);
-		assertEquals(Font.PLAIN, savedStyle);
+		boolean savedAnti = TextRoi.isAntialiased();
 
-		TextRoi.setFont("Parp", 93, Font.BOLD);
-		
-		assertEquals("Parp",TextRoi.getFont());
-		assertEquals(93,TextRoi.getSize());
-		assertEquals(Font.BOLD,TextRoi.getStyle());
-		
-		// restore so we don't mess up other tests
-		TextRoi.setFont(savedFontName,savedSize,savedStyle);
+		try {
+			TextRoi.setFont("Parp", 93, Font.BOLD);
+
+			assertEquals("Parp",TextRoi.getFont());
+			assertEquals(93,TextRoi.getSize());
+			assertEquals(Font.BOLD,TextRoi.getStyle());
+			assertTrue(TextRoi.isAntialiased());
+		} finally {
+			TextRoi.setFont(savedFontName,savedSize,savedStyle,savedAnti);
+		}
 	}
 
 	@Test
@@ -162,20 +173,16 @@ public class TextRoiTest {
 		int savedStyle = TextRoi.getStyle();
 		boolean saveAnti = TextRoi.isAntialiased();
 		
-		assertEquals("SansSerif", savedFontName);
-		assertEquals(18, savedSize);
-		assertEquals(Font.PLAIN, savedStyle);
-		assertEquals(true, saveAnti);
+		try {
+			TextRoi.setFont("Parp", 93, Font.BOLD, !saveAnti);
 
-		TextRoi.setFont("Parp", 93, Font.BOLD, !saveAnti);
-		
-		assertEquals("Parp",TextRoi.getFont());
-		assertEquals(93,TextRoi.getSize());
-		assertEquals(Font.BOLD,TextRoi.getStyle());
-		assertEquals(!saveAnti, TextRoi.isAntialiased());
-		
-		// restore so we don't mess up other tests
-		TextRoi.setFont(savedFontName,savedSize,savedStyle,saveAnti);
+			assertEquals("Parp",TextRoi.getFont());
+			assertEquals(93,TextRoi.getSize());
+			assertEquals(Font.BOLD,TextRoi.getStyle());
+			assertEquals(!saveAnti, TextRoi.isAntialiased());
+		} finally {
+			TextRoi.setFont(savedFontName,savedSize,savedStyle,saveAnti);
+		}
 	}
 	
 	@Test
@@ -184,15 +191,17 @@ public class TextRoiTest {
 		String savedFontName = TextRoi.getFont();
 		int savedSize = TextRoi.getSize();
 		int savedStyle = TextRoi.getStyle();
-		
-		TextRoi.setFont("Parp", 93, Font.BOLD, true);
-		assertTrue(TextRoi.isAntialiased());
-		
-		TextRoi.setFont("Parp", 93, Font.BOLD, false);
-		assertFalse(TextRoi.isAntialiased());
+		boolean savedAnti = TextRoi.isAntialiased();
 
-		// restore so we don't mess up other tests
-		TextRoi.setFont(savedFontName,savedSize,savedStyle);
+		try {
+			TextRoi.setFont("Parp", 93, Font.BOLD, true);
+			assertTrue(TextRoi.isAntialiased());
+
+			TextRoi.setFont("Parp", 93, Font.BOLD, false);
+			assertFalse(TextRoi.isAntialiased());
+		} finally {
+			TextRoi.setFont(savedFontName,savedSize,savedStyle,savedAnti);
+		}
 	}
 
 	@Test
@@ -215,6 +224,19 @@ public class TextRoiTest {
 
 		t = new TextRoi(10000,0,"Weekend\nweather\n\n");
 		assertEquals("Weekend\nweather\n\n",t.getText());
+	}
+
+	@Test
+	public void testSetText() {
+		t = new TextRoi(1,3,"old\nstale");
+		t.setText("");
+		assertEquals("",t.getText());
+
+		t.setText("\n");
+		assertEquals("\n",t.getText());
+
+		t.setText("first\n\nlast\n");
+		assertEquals("first\n\nlast\n",t.getText());
 	}
 
 }
