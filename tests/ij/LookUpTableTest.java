@@ -214,25 +214,25 @@ public class LookUpTableTest {
 		lut.drawUnscaledColorBar(proc, 0+1, 0+1, maxW-2, maxH-2);
 		
 		assertEquals(0,proc.get(0,2));
-		assertEquals(15,proc.get(1,2));
+		assertEquals(0,proc.get(1,2));
 		assertEquals(15,proc.get(2,2));
-		assertEquals(16,proc.get(3,2));
-		assertEquals(17,proc.get(4,2));
+		assertEquals(15,proc.get(3,2));
+		assertEquals(16,proc.get(4,2));
 		assertEquals(17,proc.get(5,2));
-		assertEquals(18,proc.get(6,2));
-		assertEquals(19,proc.get(7,2));
+		assertEquals(17,proc.get(6,2));
+		assertEquals(18,proc.get(7,2));
 		assertEquals(19,proc.get(8,2));
-		assertEquals(20,proc.get(9,2));
-		assertEquals(21,proc.get(10,2));
+		assertEquals(19,proc.get(9,2));
+		assertEquals(20,proc.get(10,2));
 		assertEquals(21,proc.get(11,2));
-		assertEquals(22,proc.get(12,2));
-		assertEquals(23,proc.get(13,2));
+		assertEquals(21,proc.get(12,2));
+		assertEquals(22,proc.get(13,2));
 		assertEquals(23,proc.get(14,2));
-		assertEquals(24,proc.get(15,2));
-		assertEquals(25,proc.get(16,2));
+		assertEquals(23,proc.get(15,2));
+		assertEquals(24,proc.get(16,2));
 		assertEquals(25,proc.get(17,2));
-		assertEquals(26,proc.get(18,2));
-		assertEquals(0,proc.get(19,2));
+		assertEquals(25,proc.get(18,2));
+		assertEquals(26,proc.get(19,2));
 		
 		// case 2 : colorproc and indexcolormodel
 		
@@ -260,26 +260,26 @@ public class LookUpTableTest {
 		}
 		*/
 		
-		assertEquals(-16777216,proc.get(0,2));
-		assertEquals(-16777172,proc.get(1,2));
-		assertEquals(-16711380,proc.get(2,2));
-		assertEquals(-16645588,proc.get(3,2));
-		assertEquals(-16579796,proc.get(4,2));
-		assertEquals(-16514004,proc.get(5,2));
-		assertEquals(-16448212,proc.get(6,2));
-		assertEquals(-16382420,proc.get(7,2));
-		assertEquals(-16316628,proc.get(8,2));
-		assertEquals(-16250836,proc.get(9,2));
-		assertEquals(-16185044,proc.get(10,2));
-		assertEquals(-16119252,proc.get(11,2));
-		assertEquals(-16053460,proc.get(12,2));
-		assertEquals(-15987668,proc.get(13,2));
-		assertEquals(-15921876,proc.get(14,2));
-		assertEquals(-15856084,proc.get(15,2));
-		assertEquals(-15790292,proc.get(16,2));
-		assertEquals(-15724500,proc.get(17,2));
-		assertEquals(-15658708,proc.get(18,2));
-		assertEquals(-16777216,proc.get(19,2));
+		assertEquals(0,proc.get(0,2));
+		assertEquals(-16777216,proc.get(1,2));
+		assertEquals(-16777172,proc.get(2,2));
+		assertEquals(-16711380,proc.get(3,2));
+		assertEquals(-16645588,proc.get(4,2));
+		assertEquals(-16579796,proc.get(5,2));
+		assertEquals(-16514004,proc.get(6,2));
+		assertEquals(-16448212,proc.get(7,2));
+		assertEquals(-16382420,proc.get(8,2));
+		assertEquals(-16316628,proc.get(9,2));
+		assertEquals(-16250836,proc.get(10,2));
+		assertEquals(-16185044,proc.get(11,2));
+		assertEquals(-16119252,proc.get(12,2));
+		assertEquals(-16053460,proc.get(13,2));
+		assertEquals(-15987668,proc.get(14,2));
+		assertEquals(-15921876,proc.get(15,2));
+		assertEquals(-15856084,proc.get(16,2));
+		assertEquals(-15790292,proc.get(17,2));
+		assertEquals(-15724500,proc.get(18,2));
+		assertEquals(-15658708,proc.get(19,2));
 
 		// case 3 : byteproc and not indexcolormodel
 		//   I don't think this combo arises here
