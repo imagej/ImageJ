@@ -148,4 +148,4 @@ Tests run: 1074, Failures: 75, Errors: 3, Skipped: 0 (JDK 11, Windows, mvn clean
 
 ## [1.0.0] – 2022-03-23 – Starting point
 
-Commit 77506e47 ("Add a POM for Maven support", Curtis Rueden) added magit statusven.test.skip=true with the comment TEMP: Until unit tests errors are all resolved. From then on, Maven and CI built ImageJ without compiling or running any test.
+Commit 77506e47 ("Add a POM for Maven support", Curtis Rueden) added maven.test.skip=true with the comment TEMP: Until unit tests errors are all resolved. From then on, Maven and CI built ImageJ without compiling or running any test.
