@@ -1,6 +1,7 @@
+
 # Unit tests: change log
 
-This file records every merged pull request that changes the unit tests or how they are built and run.
+This file records every pull request that changes the unit tests or how they are built and run.
 Add a new entry **at the top** each time such a PR is merged.
 
 
@@ -8,15 +9,65 @@ Add a new entry **at the top** each time such a PR is merged.
 
 | Version | Date | PR | Title | Tests run | Failures | Errors |
 |---|---|---|---|---:|---:|---:|
+| 2.2.0 | 14/12/2026 | #11 | Improve ROI, Line, and TextRoi Unit Tests | 1078 | 43 | 0 |
 | 2.1.0 | 12/12/2026 | #9 | Fix CompositeImage, VirtualStack, ResultsTable and CurveFitter Issues | 1074 | 63 | 0 |
 | 2.0.0 | 12/12/2026 | #8 | Enable unit tests in Maven build | 1074 | 75 | 3 |
 | 1.0.0 | 23/03/2022 | – | Tests skipped in Maven (maven.test.skip=true) | 0 | – | – |
 
 ---
 
+## [2.2.0] – Improve ROI, Line, and TextRoi Unit Tests
+
+**PR:** https://github.com/krup13/ImageJ-SME/pull/11 · **Author:** uhhshaif
+
+### Changed
+- tests/ij/gui/RoiTest.java: Expanded Feret-value assertions to check the documented values and maximum- and minimum-diameter endpoint coordinates. Added convex-hull point-set checks and improved restoration of shared ROI and ImageJ state. Added a calibration-related test for FeretX and FeretY, which remains ignored because the current implementation returns pixel coordinates instead of calibrated coordinates.
+- tests/ij/gui/LineTest.java: Strengthened line-bound, polygon, pixel and length assertions. Added zero-length and reversed-endpoint tests. Improved restoration of shared ImageJ and line settings after tests.
+- tests/ij/gui/TextRoiTest.java: Improved text-bound and font/antialiasing assertions. Added setText() tests for empty and multiline text. Improved restoration of shared font settings after tests.
+
+### Test results
+
+**Targeted test classes on the PR branch:**
+
+| Test class | Tests run | Failures | Errors | Skipped |
+|---|---:|---:|---:|---:|
+| ij.gui.RoiTest | 53 | 0 | 0 | 1 |
+| ij.gui.LineTest | 18 | 0 | 0 | 0 |
+| ij.gui.TextRoiTest | 13 | 0 | 0 | 0 |
+| **Total** | **84** | **0** | **0** | **1** |
+
+**Full GitHub Actions test suite:**
+
+Tests run: 1078, Failures: 43, Errors: 0, Skipped: 1.
+
+Maven reported BUILD SUCCESS because the project is configured with maven.test.failure.ignore=true. This means the build can succeed even when some tests fail.
+
+The 43 reported failures occurred in other test classes:
+
+| Test class | Failures |
+|---|---:|
+| ij.ImagePlusTest | 12 |
+| ij.gui.ShapeRoiTest | 11 |
+| ij.process.ImageProcessorTest | 5 |
+| ij.process.ShortProcessorTest | 4 |
+| ij.gui.PolygonRoiTest | 4 |
+| ij.util.ToolsTest | 2 |
+| ij.ImageStackTest | 2 |
+| ij.process.FloatProcessorTest | 1 |
+| ij.gui.OvalRoiTest | 1 |
+| ij.LookUpTableTest | 1 |
+| **Total** | **43** |
+
+### Still open
+- The calibration-related Feret test remains ignored until Roi.getFeretValues() is corrected to return calibrated FeretX and FeretY coordinates as specified in its documentation.
+- The 43 failures reported by the full CI suite remain unresolved. Their causes have not been investigated as part of this change.
+- No production source code or official pom.xml changes were made in this PR.
+
+---
+
 ## [2.1.0] – Fix CompositeImage, VirtualStack, ResultsTable and CurveFitter Issues
 
-**PR:** https://github.com/krup13/ImageJ-SME/pull/9  · **Author:** Oi Zhen Hau
+**PR:** https://github.com/krup13/ImageJ-SME/pull/9 · **Author:** Oi Zhen Hau
 
 ### Changed
 - tests/ij/measure/CurveFitterTest.java (3 errors fixed): Made the input and output lists the same length.
@@ -38,9 +89,9 @@ Tests run: 1074, Failures: 63, Errors: 0, Skipped: 0 (JDK 11, Windows, mvn clean
 
 ---
 
-## [2.0.0] – Enable unit tests in Maven build 
+## [2.0.0] – Enable unit tests in Maven build
 
-**PR:** https://github.com/krup13/ImageJ-SME/pull/8  · **Author:** alysha
+**PR:** https://github.com/krup13/ImageJ-SME/pull/8 · **Author:** alysha
 
 ### Changed
 - tests/ij/process/DataConstants.java: data path src/test/resources/data/ → tests/data/ (the folder that exists).

@@ -53,8 +53,8 @@ public class LineTest {
 		assertEquals(Roi.LINE,line.getType());
 		assertEquals(3,r.x);
 		assertEquals(1,r.y);
-		assertEquals(1,r.width);
-		assertEquals(7,r.height);
+		assertEquals(2,r.width);
+		assertEquals(8,r.height);
 	}
 
 	@Test
@@ -79,7 +79,7 @@ public class LineTest {
 		assertEquals(Roi.LINE,line.getType());
 		assertEquals(4,r.x);
 		assertEquals(2,r.y);
-		assertEquals(1,r.width);
+		assertEquals(2,r.width);
 		assertEquals(7,r.height);
 	}
 
@@ -141,8 +141,8 @@ public class LineTest {
 		assertEquals(Roi.LINE,line.getType());
 		assertEquals(1,r.x);
 		assertEquals(0,r.y);
-		assertEquals(4,r.width);
-		assertEquals(15,r.height);
+		assertEquals(5,r.width);
+		assertEquals(16,r.height);
 		
 		// see that image set correctly
 		assertEquals(ip,line.getImage());
@@ -152,30 +152,38 @@ public class LineTest {
 	public void testGetLength() {
 		ImagePlus ip;
 		Calibration cal;
+		boolean savedAltKeyDown = IJ.altKeyDown();
 		
-		// no associated imageplus
-		line = new Line(6.3,8.8,5.9,2.2);
-		assertEquals(6.61211,line.getLength(),Assert.DOUBLE_TOL);
-		
-		// imageplus exists but alt key down
-		ip = new ImagePlus("OrangeNavel",new FloatProcessor(2,3,new float[]{0,9,8,7,6,5},null));
-		cal = new Calibration();
-		cal.pixelHeight = 0.7;
-		cal.pixelWidth = 1.2;
-		ip.setCalibration(cal);
-		IJ.setKeyDown(KeyEvent.VK_ALT);
-		line = new Line(1,0,5,15,ip);
-		assertEquals(15.52417,line.getLength(),Assert.DOUBLE_TOL);
-		
-		// image plus exists and alt key NOT down
-		ip = new ImagePlus("OrangeNavel",new FloatProcessor(2,3,new float[]{0,9,8,7,6,5},null));
-		cal = new Calibration();
-		cal.pixelHeight = 0.7;
-		cal.pixelWidth = 1.2;
-		ip.setCalibration(cal);
-		IJ.setKeyUp(KeyEvent.VK_ALT);
-		line = new Line(1,0,5,15,ip);
-		assertEquals(11.54513,line.getLength(),Assert.DOUBLE_TOL);
+		try {
+			// no associated imageplus
+			line = new Line(6.3,8.8,5.9,2.2);
+			assertEquals(6.61211,line.getLength(),Assert.DOUBLE_TOL);
+
+			// imageplus exists but alt key down
+			ip = new ImagePlus("OrangeNavel",new FloatProcessor(2,3,new float[]{0,9,8,7,6,5},null));
+			cal = new Calibration();
+			cal.pixelHeight = 0.7;
+			cal.pixelWidth = 1.2;
+			ip.setCalibration(cal);
+			IJ.setKeyDown(KeyEvent.VK_ALT);
+			line = new Line(1,0,5,15,ip);
+			assertEquals(15.52417,line.getLength(),Assert.DOUBLE_TOL);
+
+			// image plus exists and alt key NOT down
+			ip = new ImagePlus("OrangeNavel",new FloatProcessor(2,3,new float[]{0,9,8,7,6,5},null));
+			cal = new Calibration();
+			cal.pixelHeight = 0.7;
+			cal.pixelWidth = 1.2;
+			ip.setCalibration(cal);
+			IJ.setKeyUp(KeyEvent.VK_ALT);
+			line = new Line(1,0,5,15,ip);
+			assertEquals(11.54513,line.getLength(),Assert.DOUBLE_TOL);
+		} finally {
+			if (savedAltKeyDown)
+				IJ.setKeyDown(KeyEvent.VK_ALT);
+			else
+				IJ.setKeyUp(KeyEvent.VK_ALT);
+		}
 	}
 
 	@Test
@@ -185,7 +193,7 @@ public class LineTest {
 		assertEquals(2,r.x);
 		assertEquals(3,r.y);
 		assertEquals(21,r.width);
-		assertEquals(1,r.height);
+		assertEquals(2,r.height);
 	}
 
 	@Test
@@ -209,16 +217,18 @@ public class LineTest {
 		// strokewidth != 1
 		line = new Line(1.5,2.7,22.4,4.1);
 		savedLineWidth = line.getStrokeWidth();
-		line = new Line(1.5,2.7,22.4,4.1);
 		line.setStrokeWidth(3);
-		p = line.getPolygon();
-		line.setStrokeWidth(savedLineWidth);
+		try {
+			p = line.getPolygon();
+		} finally {
+			line.setStrokeWidth(savedLineWidth);
+		}
 		assertEquals(4,p.npoints);
 		assertEquals(2,p.xpoints[0]);
-		assertEquals(1,p.ypoints[0]);
+		assertEquals(2,p.ypoints[0]);
 		assertEquals(1,p.xpoints[1]);
-		assertEquals(4,p.ypoints[1]);
-		assertEquals(22,p.xpoints[2]);
+		assertEquals(5,p.ypoints[1]);
+		assertEquals(23,p.xpoints[2]);
 		assertEquals(6,p.ypoints[2]);
 		assertEquals(23,p.xpoints[3]);
 		assertEquals(3,p.ypoints[3]);
@@ -281,18 +291,18 @@ public class LineTest {
 		assertEquals(2,line.getStrokeWidth(),Assert.DOUBLE_TOL);
 		line.drawPixels(proc);
 		line.setStrokeWidth(savedLineWidth);
-		assertEquals(1,proc.getLineWidth());
+		assertEquals(2,proc.getLineWidth());
 		assertEquals(23,proc.get(0,0));
-		assertEquals(0,proc.get(0,1));
+		assertEquals(23,proc.get(0,1));
 		assertEquals(23,proc.get(0,2));
-		assertEquals(23,proc.get(0,3));
-		assertEquals(0,proc.get(1,0));
-		assertEquals(0,proc.get(1,1));
-		assertEquals(0,proc.get(1,2));
-		assertEquals(0,proc.get(1,3));
-		assertEquals(23,proc.get(2,0));
-		assertEquals(23,proc.get(2,1));
-		assertEquals(0,proc.get(2,2));
+		assertEquals(0,proc.get(0,3));
+		assertEquals(23,proc.get(1,0));
+		assertEquals(23,proc.get(1,1));
+		assertEquals(23,proc.get(1,2));
+		assertEquals(23,proc.get(1,3));
+		assertEquals(0,proc.get(2,0));
+		assertEquals(0,proc.get(2,1));
+		assertEquals(23,proc.get(2,2));
 		assertEquals(23,proc.get(2,3));
 	}
 
@@ -326,28 +336,29 @@ public class LineTest {
 	@Test
 	public void testSetStrokeWidth() {
 		Color savedColor = Roi.getColor();
-		
-		line = new Line(7,3,6,1);
-		float savedLineWidth = line.getStrokeWidth();
-		assertTrue(Math.abs(savedLineWidth - 14) > 0.1);
-		line.setStrokeWidth(14);
-		assertEquals(14,line.getStrokeWidth(),Assert.DOUBLE_TOL);
-		//assertEquals(BasicStroke.CAP_SQUARE,line.getStroke().getEndCap());
-		//assertEquals(BasicStroke.JOIN_MITER,line.getStroke().getLineJoin());
-		line.setStrokeWidth(savedLineWidth);
-		
-		// note that setStrokeWidth sets wideLine true when roi color and stroke color are the same changing behavior
-		line = new Line(7,3,6,1);
-		savedLineWidth = line.getStrokeWidth();
-		Roi.setColor(line.getStrokeColor());
-		line.setStrokeWidth(3);
-		line.setStrokeWidth(8);
-		assertEquals(8,line.getStrokeWidth(),Assert.DOUBLE_TOL);
-		//assertEquals(BasicStroke.CAP_BUTT,line.getStroke().getEndCap());
-		//assertEquals(BasicStroke.JOIN_BEVEL,line.getStroke().getLineJoin());
-		line.setStrokeWidth(savedLineWidth);
-		
-		Roi.setColor(savedColor);
+		try {
+			line = new Line(7,3,6,1);
+			float savedLineWidth = line.getStrokeWidth();
+			assertTrue(Math.abs(savedLineWidth - 14) > 0.1);
+			line.setStrokeWidth(14);
+			assertEquals(14,line.getStrokeWidth(),Assert.DOUBLE_TOL);
+			//assertEquals(BasicStroke.CAP_SQUARE,line.getStroke().getEndCap());
+			//assertEquals(BasicStroke.JOIN_MITER,line.getStroke().getLineJoin());
+			line.setStrokeWidth(savedLineWidth);
+
+			// note that setStrokeWidth sets wideLine true when roi color and stroke color are the same changing behavior
+			line = new Line(7,3,6,1);
+			savedLineWidth = line.getStrokeWidth();
+			Roi.setColor(line.getStrokeColor());
+			line.setStrokeWidth(3);
+			line.setStrokeWidth(8);
+			assertEquals(8,line.getStrokeWidth(),Assert.DOUBLE_TOL);
+			//assertEquals(BasicStroke.CAP_BUTT,line.getStroke().getEndCap());
+			//assertEquals(BasicStroke.JOIN_BEVEL,line.getStroke().getLineJoin());
+			line.setStrokeWidth(savedLineWidth);
+		} finally {
+			Roi.setColor(savedColor);
+		}
 	}
 
 	@Test
@@ -366,6 +377,32 @@ public class LineTest {
 
 		line = new Line(77.6,14.9,33.8,101.6);
 		assertEquals(97.13563,line.getRawLength(),Assert.DOUBLE_TOL);
+	}
+
+	@Test
+	public void testZeroLengthLine() {
+		line = new Line(4,5,4,5);
+		assertEquals(4,line.x1);
+		assertEquals(4,line.x2);
+		assertEquals(5,line.y1);
+		assertEquals(5,line.y2);
+		assertEquals(0.0,line.getRawLength(),Assert.DOUBLE_TOL);
+		assertEquals(0.0,line.getLength(),Assert.DOUBLE_TOL);
+		assertEquals(new Rectangle(4,5,1,1),line.getBounds());
+	}
+
+	@Test
+	public void testReversedEndpoints() {
+		Line forward = new Line(1,2,4,6);
+		Line reversed = new Line(4,6,1,2);
+
+		assertEquals(4,reversed.x1);
+		assertEquals(1,reversed.x2);
+		assertEquals(6,reversed.y1);
+		assertEquals(2,reversed.y2);
+		assertEquals(forward.getBounds(),reversed.getBounds());
+		assertEquals(forward.getRawLength(),reversed.getRawLength(),Assert.DOUBLE_TOL);
+		assertEquals(5.0,reversed.getRawLength(),Assert.DOUBLE_TOL);
 	}
 
 	@Test
@@ -412,8 +449,9 @@ public class LineTest {
 		ip.setRoi(line);
 		line.setStrokeWidth(2);
 		vals = line.getPixels();
-		assertEquals(3,vals.length);
-		Assert.assertDoubleArraysEqual(new double[]{0.646446600,0.50199,0.40115381777}, vals, Assert.DOUBLE_TOL);
+		assertEquals(4,vals.length);
+		Assert.assertDoubleArraysEqual(new double[]{0.64644659,0.32067102,0.32067093,0.64644659},
+										vals, Assert.DOUBLE_TOL);
 	}
 
 	@Test
@@ -421,33 +459,35 @@ public class LineTest {
 		// note that setWidth() has some gui related code for determining max that we can't test
 		int savedWidth = Line.getWidth();
 
-		assertTrue(savedWidth != -1);
+		try {
+			assertTrue(savedWidth != -1);
 
-		Line.setWidth(-1);
-		assertEquals(1,Line.getWidth(),Assert.DOUBLE_TOL);
+			Line.setWidth(-1);
+			assertEquals(1,Line.getWidth(),Assert.DOUBLE_TOL);
 
-		Line.setWidth(0);
-		assertEquals(1,Line.getWidth(),Assert.DOUBLE_TOL);
+			Line.setWidth(0);
+			assertEquals(1,Line.getWidth(),Assert.DOUBLE_TOL);
 
-		Line.setWidth(1);
-		assertEquals(1,Line.getWidth(),Assert.DOUBLE_TOL);
+			Line.setWidth(1);
+			assertEquals(1,Line.getWidth(),Assert.DOUBLE_TOL);
 
-		Line.setWidth(2);
-		assertEquals(2,Line.getWidth(),Assert.DOUBLE_TOL);
+			Line.setWidth(2);
+			assertEquals(2,Line.getWidth(),Assert.DOUBLE_TOL);
 
-		Line.setWidth(103);
-		assertEquals(103,Line.getWidth(),Assert.DOUBLE_TOL);
+			Line.setWidth(103);
+			assertEquals(103,Line.getWidth(),Assert.DOUBLE_TOL);
 
-		Line.setWidth(499);
-		assertEquals(499,Line.getWidth(),Assert.DOUBLE_TOL);
+			Line.setWidth(499);
+			assertEquals(499,Line.getWidth(),Assert.DOUBLE_TOL);
 
-		Line.setWidth(500);
-		assertEquals(500,Line.getWidth(),Assert.DOUBLE_TOL);
+			Line.setWidth(500);
+			assertEquals(500,Line.getWidth(),Assert.DOUBLE_TOL);
 
-		Line.setWidth(501);
-		assertEquals(500,Line.getWidth(),Assert.DOUBLE_TOL);
-
-		Line.setWidth(savedWidth);
+			Line.setWidth(501);
+			assertEquals(500,Line.getWidth(),Assert.DOUBLE_TOL);
+		} finally {
+			Line.setWidth(savedWidth);
+		}
 	}
 
 }
