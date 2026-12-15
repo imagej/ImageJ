@@ -9,11 +9,37 @@ Add a new entry **at the top** each time such a PR is merged.
 
 | Version | Date | PR | Title | Tests run | Failures | Errors |
 |---|---|---|---|---:|---:|---:|
+| 2.4.0 | 15/12/2026 | #14 | Fix ImagePlus, ImageStack and LookUpTable Unit Tests | 1078 | 30 | 0 |
 | 2.3.0 | 14/12/2026 | #13 | CI: run unit tests on every pull request | 1078 | 43 | 0 |
 | 2.2.0 | 14/12/2026 | #11 | Improve ROI, Line, and TextRoi Unit Tests | 1078 | 43 | 0 |
 | 2.1.0 | 12/12/2026 | #9 | Fix CompositeImage, VirtualStack, ResultsTable and CurveFitter Issues | 1074 | 63 | 0 |
 | 2.0.0 | 12/12/2026 | #8 | Enable unit tests in Maven build | 1074 | 75 | 3 |
 | 1.0.0 | 23/03/2022 | – | Tests skipped in Maven (maven.test.skip=true) | 0 | – | – |
+
+---
+
+## [2.4.0] – Fix ImagePlus, ImageStack and LookUpTable Unit Tests
+
+**PR:** https://github.com/krup13/ImageJ-SME/pull/14 · **Author:** izzatulfilzah122
+
+### Changed
+- tests/ij/ImagePlusTest.java: Updated locking, short title, image type, histogram and overlay expectations. The image listener test now waits for the notification. Ignored testSetDisplayRangeDoubleDouble because of the bug below.
+- tests/ij/ImageStackTest.java: Smaller slices are now expected to be padded, and invalid slice numbers to return null.
+- tests/ij/LookUpTableTest.java: Updated expected pixels for the colour bar, now drawn inside a border.
+
+### Bug found (not fixed, ij/ unchanged)
+- ImagePlus.setDisplayRange(min, Double.MAX_VALUE) on an 8-bit image sets the maximum to -1. ByteProcessor.setMinAndMax rounds the value and casts it to int, which overflows. Test: testSetDisplayRangeDoubleDouble (@Ignore).
+
+### Test results
+
+| Test class | Tests run | Failures | Errors | Skipped |
+|---|---:|---:|---:|---:|
+| ij.ImagePlusTest | 123 | 0 | 0 | 1 |
+| ij.ImageStackTest | 27 | 0 | 0 | 0 |
+| ij.LookUpTableTest | 8 | 0 | 0 | 0 |
+| **Total** | **158** | **0** | **0** | **1** |
+
+Full suite on this branch (JDK 11, macOS and Windows): 1078 tests, 30 failures, 0 errors, 2 skipped.
 
 ---
 
