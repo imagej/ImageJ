@@ -167,7 +167,7 @@ public class FileOpenerTest {
 		assertEquals("Blue",ip.getStack().getSliceLabel(3));
 		assertTrue(ip instanceof CompositeImage);
 		assertEquals("Yuletide Greetings",ip.getProperty("Info"));
-		assertEquals("Carrots",ip.getProperty("Label"));
+		assertEquals("Carrots",ip.getProp("Slice_Label"));
 
 		// try to open an image stack
 		info = new FileInfo();
