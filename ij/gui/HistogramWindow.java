@@ -222,10 +222,10 @@ public class HistogramWindow extends ImageWindow implements Measurements, Action
 		add(buttons);
 		GUI.scale(buttons);
 		pack();
-		if (IJ.isMacOSX() && IJ.isJava18()) {
-			IJ.wait(50);
-			pack();
-		}
+		//if (IJ.isMacOSX() && IJ.isJava18()) {
+		//	IJ.wait(50);
+		//	pack();
+		//}
     }
     
 	public void setup() {
