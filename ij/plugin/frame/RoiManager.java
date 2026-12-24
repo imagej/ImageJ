@@ -45,6 +45,7 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 	private JList list;
 	private DefaultListModel listModel;
 	private ArrayList rois = new ArrayList();
+	private ArrayList labels = new ArrayList(); // the labels (names) of the list, always in the same order as 'rois'
 	private boolean canceled;
 	private boolean macro;
 	private boolean ignoreInterrupts;
@@ -65,6 +66,10 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 	private boolean appendResults;
 	private static ResultsTable mmResults, mmResults2;
 	private int imageID;
+	private boolean settingSelection;   // on the EDT only: the selection is changed by setListSelection
+	                                    // (Swing calls valueChanged synchronously, within setSelectedIndices)
+	private volatile int[] selectedIndexes = new int[0]; // the selection of the list, sorted, as last set by
+	                                    // the program (setListSelection) or the user (valueChanged); the list may follow later
 	private boolean allowRecording;
 	private boolean recordShowAll = true;
 	private boolean allowDuplicates;
@@ -394,7 +399,7 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 			// check for duplicate
 			Roi roi2 = (Roi)rois.get(n-1);
 			if (roi2!=null) {
-				String label = (String)listModel.getElementAt(n-1);
+				String label = getListLabel(n-1);
 				int slice2 = getSliceNumber(roi2, label);
 				if (roi.equals(roi2) && (slice2==-1||slice2==imp.getCurrentSlice()) && imp.getID()==prevID && !Interpreter.isBatchMode())
 					return false;
@@ -410,7 +415,6 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 			label = promptForName(label);
 		if (label==null)
 			return false;
-		listModel.addElement(label);
 		roi.setName(label);
 		Roi roiCopy = (Roi)roi.clone();
 		boolean hasPosition = roiCopy.getPosition()>0 || roiCopy.getPosition()==PointRoi.POINTWISE_POSITION || roiCopy.hasHyperStackPosition(); 		
@@ -421,6 +425,7 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 		if (color!=null)
 			roiCopy.setStrokeColor(color);
 		rois.add(roiCopy);
+		addListLabel(label);
 		updateShowAll();
 		if (record())
 			recordAdd(defaultColor, defaultLineWidth);
@@ -474,12 +479,12 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 		}
 		if (label==null)
 			return;
-		listModel.addElement(label);
 		if (label2!=null)
 			roi.setName(label2);
 		else
 			roi.setName(label);
 		rois.add((Roi)roi.clone());
+		addListLabel(label);
 	}
 
 	/** Replaces the ROI at the specified index. */
@@ -567,8 +572,7 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 			index = getAllIndexes();
 		}
 		if (count==index.length && !replacing) {
-			rois.clear();
-			listModel.removeAllElements();
+			removeAllRois();
 		} else {
 			for (int i=count-1; i>=0; i--) {
 				boolean delete = false;
@@ -579,6 +583,7 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 				if (delete) {
 					if (EventQueue.isDispatchThread()) {
  						rois.remove(i);
+ 						labels.remove(i);
 						listModel.remove(i);
  					} else
  						deleteOnEDT(i);
@@ -598,6 +603,7 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 			return;
 		if (EventQueue.isDispatchThread()) {
 			rois.remove(index);
+			labels.remove(index);
 			listModel.remove(index);
 		} else
 			deleteOnEDT(index);
@@ -607,16 +613,25 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 
 	 // Delete ROI on event dispatch thread
 	 private void deleteOnEDT(final int i) {
-		try {
-			EventQueue.invokeAndWait(new Runnable() {
-				public void run() {
-					rois.remove(i);
-					listModel.remove(i);
-				}
-			});
-		} catch (
-			Exception e) {
-		}
+		Enqueuer.runAndWait(new Runnable() {
+			public void run() {
+				rois.remove(i);
+				labels.remove(i);
+				listModel.remove(i);
+			}
+		});
+	}
+
+	/** Removes all ROIs from 'rois' and the list, on the event dispatch thread */
+	private void removeAllRois() {
+		Enqueuer.runAndWait(new Runnable() {
+			public void run() {
+				rois.clear();
+				labels.clear();
+				if (listModel!=null)
+					listModel.removeAllElements();
+			}
+		});
 	}
 
 	boolean update(boolean clone) {
@@ -630,12 +645,12 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 			error("The active image does not have a selection.");
 			return false;
 		}
-		int index = list.getSelectedIndex();
+		int index = getListSelectedIndex();
 		if (index<0 && !showingAll)
 			return error("Exactly one item in the list must be selected.");
 		if (index>=0) {
 			if (clone) {
-				String name = (String)listModel.getElementAt(index);
+				String name = getListLabel(index);
 				Roi roi2 = (Roi)roi.clone();
 				if (roi2.getPosition() != PointRoi.POINTWISE_POSITION)
 					roi2.setPosition(imp);
@@ -651,10 +666,10 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 	}
 
 	boolean rename(String name2) {
-		int index = list.getSelectedIndex();
+		int index = getListSelectedIndex();
 		if (index<0)
 			return error("Exactly one item in the list must be selected.");
-		String name = (String)listModel.getElementAt(index);
+		String name = getListLabel(index);
 		if (name2==null)
 			name2 = promptForName(name);
 		if (name2==null)
@@ -667,8 +682,8 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 		if (position>0 && !roi.hasHyperStackPosition())
 			roi.setPosition(position);
 		rois.set(index, roi);
-		listModel.setElementAt(name2, index);
-		list.setSelectedIndex(index);
+		setListLabel(index, name2);
+		setListSelection(new int[] {index});
 		ImagePlus imp = WindowManager.getCurrentImage();
 		if (imp!=null && imp.getRoi()!=null)
 			imp.setRoi(roi);
@@ -684,7 +699,7 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 			throw new IllegalArgumentException("Index out of range: "+index);
 		Roi roi = (Roi)rois.get(index);
 		roi.setName(newName);
-		listModel.setElementAt(newName, index);
+		setListLabel(index, newName);
 	}
 
 	String promptForName(String name) {
@@ -719,7 +734,7 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 			else if ((roi instanceof PointRoi) && !Prefs.showAllPoints && !((PointRoi)roi).hasPointPosition(imp.getSlice()))
 				imp.setSlice(((PointRoi)roi).getPointPosition(0));
 			else {
-				String label = (String)listModel.getElementAt(index);
+				String label = getListLabel(index);
 				int n = getSliceNumber(roi, label);
 				if (n>=1 && n<=imp.getStackSize()) {
 					if (hyperstack) {
@@ -828,8 +843,8 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 				name = roi.getName();
 			if (name.endsWith(".roi"))
 				name = name.substring(0, name.length()-4);
-			listModel.addElement(name);
 			rois.add(roi);
+			addListLabel(name);
 			errorMessage = null;
 			ok = true;
 		} else {
@@ -863,8 +878,8 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 					Roi roi = rd.getRoi();
 					if (roi!=null) {
 						name = name.substring(0, name.length()-4);
-						listModel.addElement(name);
 						rois.add(roi);
+						addListLabel(name);
 						nRois++;
 					}
 				}
@@ -911,7 +926,7 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 		Roi roi = (Roi)rois.get(indexes[0]);
 		if (path==null) {
 			Macro.setOptions(null);
-			String name = (String) listModel.getElementAt(indexes[0]);
+			String name = getListLabel(indexes[0]);
 			SaveDialog sd = new SaveDialog("Save Selection...", name, ".roi");
 			String name2 = sd.getFileName();
 			if (name2 == null)
@@ -921,7 +936,7 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 			String newName = name2.substring(0, name2.length()-4);
 			rois.set(indexes[0], roi);
 			roi.setName(newName);
-			listModel.setElementAt(newName, indexes[0]);
+			setListLabel(indexes[0], newName);
 			path = dir+name2;
 		}
 		RoiEncoder re = new RoiEncoder(path);
@@ -956,9 +971,7 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 		DataOutputStream out = null;
 		IJ.showStatus("Saving "+indexes.length+" ROIs "+" to "+path);
 		long t0 = System.currentTimeMillis();
-		String[] names = new String[listModel.size()];
-		for (int i=0; i<listModel.size(); i++)
-			names[i] = (String)listModel.getElementAt(i);
+		String[] names = getListLabels();
 		errorMessage = null;
 		try {
 			ZipOutputStream zos = new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(path)));
@@ -967,7 +980,7 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 			for (int i=0; i<indexes.length; i++) {
 				IJ.showProgress(i, indexes.length);
 				Roi roi = (Roi)rois.get(indexes[i]);
-				String label = (String)listModel.getElementAt(indexes[i]);
+				String label = names[indexes[i]];
 				if (IJ.debugMode) IJ.log("saveMultiple: "+i+"  "+label+"  "+roi);
 				if (roi==null) continue;
 				if (!label.endsWith(".roi")) label += ".roi";
@@ -1046,7 +1059,7 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 		if (imp.getStackSize() > 1) // do we have to change the stack slice for one of the rois?
 			for (int i=0; i<indexes.length; i++) {
 				Roi roi = (Roi)rois.get(indexes[i]);
-				String label = (String) listModel.getElementAt(indexes[i]);
+				String label = getListLabel(indexes[i]);
 				if (getSliceNumber(roi,label)>1 || roi.hasHyperStackPosition()) {
 					allSliceOne=false;
 					break;
@@ -1479,7 +1492,7 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 			if (roi==null) continue;
 			if (mode==FILL&&(type==Roi.POLYLINE||type==Roi.FREELINE||type==Roi.ANGLE))
 				mode = DRAW;
-			String name = (String)listModel.getElementAt(indexes[i]);
+			String name = getListLabel(indexes[i]);
 			int slice2 = getSliceNumber(roi, name);
 			if (slice2>=1 && slice2<=imp.getStackSize()) {
 				imp.setSlice(slice2);
@@ -1798,20 +1811,21 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 	}
 
 	void sort() {
-		int n = listModel.size();
-		if (n==0)
+		if (getCount()==0)
 			return;
-		String[] labels = new String[n];
-		for (int i=0; i<n; i++)
-			labels[i] = (String)listModel.get(i);
-		int[] indices = Tools.rank(labels);
-		Roi[] rois2 = getRoisAsArray();
-		listModel.removeAllElements();
-		rois.clear();
-		for (int i=0; i<labels.length; i++) {
-			listModel.addElement(labels[indices[i]]);
-			rois.add(rois2[indices[i]]);
-		}
+		Enqueuer.runAndWait(new Runnable() {public void run() {  // rois and list together on the EDT
+			String[] labels2 = getListLabels();
+			int[] indices = Tools.rank(labels2);
+			Roi[] rois2 = getRoisAsArray();
+			listModel.removeAllElements();
+			rois.clear();
+			labels.clear();
+			for (int i=0; i<labels2.length; i++) {
+				listModel.addElement(labels2[indices[i]]);
+				rois.add(rois2[indices[i]]);
+				labels.add(labels2[indices[i]]);
+			}
+		}});
 		if (record()) Recorder.record("roiManager", "Sort");
 	}
 
@@ -1866,13 +1880,13 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 		for (int i=0; i<indexes.length; i++) {
 			int index = indexes[i];
 			Roi roi = (Roi)rois.get(index);
-			String name = (String)listModel.getElementAt(index);
+			String name = getListLabel(index);
 			int n = getSliceNumber(name);
 			if (n>0) {
 				String name2 = name.substring(5, name.length());
 				roi.setName(name2);
 				rois.set(index, roi);
-				listModel.setElementAt(name2, index);
+				setListLabel(index, name2);
 			}
 			int c = roi.getCPosition();
 			int z = roi.getZPosition();
@@ -2103,9 +2117,10 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 	*/
 	public Hashtable getROIs() {
 		Roi[] rois = getRoisAsArray();
+		String[] labels = getListLabels();
 		Hashtable ht = new Hashtable();
-		for (int i=0; i<rois.length; i++)
-			ht.put((String)listModel.getElementAt(i), rois[i]);
+		for (int i=0; i<rois.length && i<labels.length; i++)
+			ht.put(labels[i], rois[i]);
 		return ht;
 	}
 
@@ -2117,17 +2132,117 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 	*/
 	public List getList() {
 		List awtList = new List();
-		for (int i=0; i<getCount(); i++)
-			awtList.add((String)listModel.getElementAt(i));
+		String[] labels = getListLabels();
+		for (int i=0; i<labels.length; i++)
+			awtList.add(labels[i]);
 		int index = getSelectedIndex();
 		if (index>=0)
 			awtList.select(index);
 		return awtList;
 	}
 
+	/* The JList with its labels (names) in 'listModel' and its selection is accessed on the
+	 * Event Dispatch Thread (EDT) only: Modifications are queued (Enqueuer.runLater).
+	 * For fast read access without waiting for the EDT, 'labels' holds a copy of the labels,
+	 * and 'selectedIndexes' a copy of the selection. These copies are up to date: they are changed
+	 * immediately, the list on the EDT may follow later.
+	 * Modifications that remove ROIs change 'rois', 'labels' and the list together on the EDT;
+	 * when adding, the ROI and label are added to 'rois' and 'labels' first.
+	 * Thus, code on the EDT never sees list entries without a ROI. */
+
+	/** Returns the label (name) at the given index of the list, or null if out of range */
+	private String getListLabel(int index) {
+		if (listModel==null) return null;
+		try {
+			return (String)labels.get(index);
+		} catch (IndexOutOfBoundsException e) {  // e.g. deleted by the user on the EDT in the meanwhile
+			return null;
+		}
+	}
+
+	/** Returns all labels (names) of the list */
+	private String[] getListLabels() {
+		if (listModel==null) return new String[0];
+		return (String[])labels.toArray(new String[0]);
+	}
+
+	/** Adds a label (name) at the end of the list; the list on the EDT is updated (possibly later).
+	 *  Must be called immediately after adding the ROI to 'rois' */
+	private void addListLabel(final String label) {
+		labels.add(label);
+		Enqueuer.runLater(new Runnable() {public void run() {
+			listModel.addElement(label);
+		}});
+	}
+
+	/** Sets the label (name) at the given index of the list; the list on the EDT is updated (possibly later) */
+	private void setListLabel(final int index, final String label) {
+		if (index>=0 && index<labels.size())
+			labels.set(index, label);
+		Enqueuer.runLater(new Runnable() {public void run() {
+			if (index>=0 && index<listModel.getSize())
+				listModel.setElementAt(label, index);
+		}});
+	}
+
+	/** Returns the selected indexes of the list (sorted), including changes not done on the list yet */
+	private int[] getListSelectedIndices() {
+		return (int[])selectedIndexes.clone();
+	}
+
+	/** Returns the first selected index of the list, or -1 if none */
+	private int getListSelectedIndex() {
+		int[] selected = getListSelectedIndices();
+		return selected.length>0 ? selected[0] : -1;
+	}
+
+	/** Returns whether the list entry with the given index is selected */
+	private boolean isListSelected(int index) {
+		int[] selected = getListSelectedIndices();
+		for (int i=0; i<selected.length; i++)
+			if (selected[i]==index) return true;
+		return false;
+	}
+
+	/** Sets the selection of the list (null or an empty array to deselect all) on the EDT,
+	 *  possibly later. If the selection changes, handles the change (as valueChanged does
+	 *  for user actions) in the calling thread, without waiting for the EDT. */
+	private void setListSelection(int[] indexes) {
+		final int[] newIndexes = sortedValidIndexes(indexes);
+		int[] oldIndexes = selectedIndexes;
+		selectedIndexes = newIndexes;
+		Enqueuer.runLater(new Runnable() {public void run() {
+			settingSelection = true;     // valueChanged must ignore this change
+			try {
+				if (newIndexes.length==0)
+					list.clearSelection();
+				else
+					list.setSelectedIndices(newIndexes);
+			} finally {
+				settingSelection = false;
+			}
+		}});
+		if (!Arrays.equals(newIndexes, oldIndexes))
+			selectionChanged(newIndexes);
+	}
+
+	/** Returns the indexes in ascending order, without duplicates and indexes out of range
+	 *  (like JList.getSelectedIndices after JList.setSelectedIndices) */
+	private int[] sortedValidIndexes(int[] indexes) {
+		if (indexes==null) return new int[0];
+		int count = getCount();
+		int[] sorted = (int[])indexes.clone();
+		Arrays.sort(sorted);
+		int n = 0;
+		for (int i=0; i<sorted.length; i++)
+			if (sorted[i]>=0 && sorted[i]<count && (n==0 || sorted[i]!=sorted[n-1]))
+				sorted[n++] = sorted[i];
+		return n==sorted.length ? sorted : Arrays.copyOf(sorted, n);
+	}
+
 	/** Returns the ROI count. */
 	public int getCount() {
-		return listModel!=null?listModel.getSize():0;
+		return listModel!=null ? rois.size() : 0;  // 'rois' is up to date; the list may be updated later (on the EDT)
 	}
 
 	/** Returns the count of selected ROIs. */
@@ -2148,7 +2263,7 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 
 	/** Returns the index of the first selected ROI or -1 if no ROI is selected. */
 	public int getSelectedIndex() {
-		return list.getSelectedIndex();
+		return getListSelectedIndex();
     }
 
 	/** Returns a reference to the ROI at the specified index. */
@@ -2181,7 +2296,7 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 	*/
 	public String getName(int index) {
 		if (index>=0 && index<getCount())
-			return	(String)listModel.getElementAt(index);
+			return	getListLabel(index);
 		else
 			return null;
 	}
@@ -2209,7 +2324,7 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 		int i = (int)Tools.parseDouble(index, -1);
 		RoiManager instance = getInstance2();
 		if (instance!=null && i>=0 && i<instance.getCount())
-			return	(String) instance.listModel.getElementAt(i);
+			return	instance.getListLabel(i);
 		else
 			return "null";
 	}
@@ -2395,10 +2510,8 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 	public void reset() {
 		if (IJ.isMacOSX() && IJ.isMacro())
 			ignoreInterrupts = true;
-		if (listModel!=null)
-			listModel.removeAllElements();
+		removeAllRois();
 		overlayTemplate = null;
-		rois.clear();
 		updateShowAll();
 	}
 
@@ -2558,16 +2671,18 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 		deselect();
 		if (index<0)
 			return;
-		list.setSelectedIndex(index);
+		setListSelection(new int[] {index});
 		if (imp==null)
 			imp = WindowManager.getCurrentImage();
 		if (imp!=null)
 			restore(imp, index, true);
 	}
 
-	public void selectAndMakeVisible(ImagePlus imp, int index) {
+	public void selectAndMakeVisible(ImagePlus imp, final int index) {
 		select(imp, index);
-		list.ensureIndexIsVisible(index);
+		Enqueuer.runLater(new Runnable() {public void run() {
+			list.ensureIndexIsVisible(index);
+		}});
 		repaint();
 	}
 
@@ -2631,7 +2746,7 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 
 	public void deselect() {
 		if (IJ.debugMode) IJ.log("deselect");
-		list.clearSelection();
+		setListSelection(null);
 		if (record()) Recorder.record("roiManager", "Deselect");
 		return;
 	}
@@ -2639,8 +2754,8 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 	/** Deselect the specified ROI if it is the only one selected. */
 	public void deselect(Roi roi) {
 		int[] indexes = getSelectedIndexes();
-		if (indexes.length==1 && listModel.getSize()>0) {
-			String label = (String)listModel.getElementAt(indexes[0]);
+		if (indexes.length==1 && getCount()>0) {
+			String label = getListLabel(indexes[0]);
 			if (label.equals(roi.getName())) {
 				deselect();
 				repaint();
@@ -2708,7 +2823,7 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 
 	public void mouseWheelMoved(MouseWheelEvent event) {
 		synchronized(this) {
-			int index = list.getSelectedIndex();
+			int index = getListSelectedIndex();
 			int rot = event.getWheelRotation();
 			if (rot<-1) rot = -1;
 			if (rot>1) rot = 1;
@@ -2736,12 +2851,12 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 			if (indexes[i]<0) indexes[i]=0;
 			if (indexes[i]>=count) indexes[i]=count-1;
 		}
-		list.setSelectedIndices(indexes);
+		setListSelection(indexes);
 	}
 
 	/** Returns an array of the selected indexes. */
 	public int[] getSelectedIndexes() {
-		return list.getSelectedIndices();
+		return getListSelectedIndices();
 	}
 
 	/** This is a macro-callable version of getSelectedIndexes().
@@ -2765,7 +2880,7 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 
 	/** Returns 'true' if the index is valid and the indexed ROI is selected. */
 	public boolean isSelected(int index) {
-		return index>=0 && index<listModel.getSize() && list.isSelectedIndex(index);
+		return index>=0 && index<getCount() && isListSelected(index);
 	}
 
 	private Overlay newOverlay() {
@@ -2833,14 +2948,22 @@ public class RoiManager extends PlugInFrame implements ActionListener, ItemListe
 	public void mouseExited (MouseEvent e) {}
 
 	public void valueChanged(ListSelectionEvent e) {
+		if (settingSelection)
+			return;  // changed by the program, handled by setListSelection
+		selectedIndexes = list.getSelectedIndices();  // user action or list modification (e.g. delete)
 		if (e.getValueIsAdjusting())
 			return;
+		selectionChanged(selectedIndexes);
+	}
+
+	/** Handles a change of the selection in the list; 'selected' are the selected indexes.
+	 *  Called by valueChanged (user action) or setListSelection (program). */
+	private void selectionChanged(int[] selected) {
 		if (getCount()==0) {
 			if (recordInEvent())
 				Recorder.record("roiManager", "Deselect");
 			return;
 		}
-		int[] selected = list.getSelectedIndices();
 		if (selected.length==0) {
 			imageID = 0;
 			return;

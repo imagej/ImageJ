@@ -842,11 +842,13 @@ FocusListener, ItemListener, KeyListener, AdjustmentListener, WindowListener {
 		if (IJ.isLinux()) textArea1.setBackground(Color.white);
 		textArea1.setFont(font);
 		textArea1.addTextListener(this);
+		GUI.addSelectAllShortcut(textArea1);
 		panel.add(textArea1);
 		if (text2!=null) {
 			textArea2 = new TextArea(text2,rows,columns,scrollbars);
 			if (IJ.isLinux()) textArea2.setBackground(Color.white);
 			textArea2.setFont(font);
+			GUI.addSelectAllShortcut(textArea2);
 			panel.add(textArea2);
 		}
 		c.gridx = 0; c.gridy++;
@@ -1672,13 +1674,18 @@ FocusListener, ItemListener, KeyListener, AdjustmentListener, WindowListener {
 		return new Button[] {okay, cancel, no, help};
 	}
 
-	/** Used by PlugInFilterRunner to provide visable feedback whether preview
-	 * is running or not by switching from "Preview" to "wait..."
+	/** Used by PlugInFilterRunner to provide visible feedback whether preview
+	 *  is running or not by switching from "Preview" to "wait...".
+	 *  May be called from any thread (usually the preview thread); the label is changed on
+	 *  the Event Dispatch Thread (EDT; the EventQueue thread), i.e., possibly later.
 	*/
-	public void previewRunning(boolean isRunning) {
-		if (previewCheckbox!=null) {
-			previewCheckbox.setLabel(isRunning ? previewRunning : previewLabel);
-			if (IJ.isMacOSX()) repaint();	//workaround OSX 10.4 refresh bug
+	public void previewRunning(final boolean isRunning) {
+		final Checkbox cb = previewCheckbox;
+		if (cb!=null) {
+			Enqueuer.runLater(new Runnable() {public void run() {
+				cb.setLabel(isRunning ? previewRunning : previewLabel);
+				if (IJ.isMacOSX()) repaint();	//workaround OSX 10.4 refresh bug
+			}});
 		}
 	}
 

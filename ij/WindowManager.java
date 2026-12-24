@@ -15,23 +15,30 @@ import ij.gui.*;
 public class WindowManager {
 
 	public static boolean checkForDuplicateName;
-	private static Vector imageList = new Vector();		 // list of image windows
-	private static Vector activations = new Vector(); 	// list of image windows, ordered by activation time
-	private static Vector nonImageList = new Vector();	// list of non-image windows (Frames and Dialogs)
-	private static ImageWindow currentWindow;			 // active image window
+	private static Vector imageList = new Vector();    // list of image windows
+	private static Vector activations = new Vector();  // list of image windows, ordered by activation time
+	private static Vector nonImageList = new Vector(); // list of non-image windows (Frames and Dialogs)
+	private static ImageWindow currentWindow;          // active image window
 	private static Window frontWindow;
 	private static Window frontTable;
 	private static Frame frontFrame;
 	private static Hashtable tempImageTable = new Hashtable();
 	private static final Object closeAllLock = new Object(); // only one closeAllWindows at a time
-	
+	/* Guards against unwanted activations of image windows, see setProgramWindow: */
+	private static volatile Window programWindow;      // window last selected/displayed by a program (not on the EDT)
+	private static volatile long programWindowTime;    // when programWindow was set (ms)
+	private static volatile long lastCloseTime;        // when a window was closed most recently (ms)
+	private static final long ACTIVATION_GUARD_TIME = 500; // ignore other activations within this time after both
+
 	private WindowManager() {
 	}
+
 
 	/** Makes the image contained in the specified window the active image. */
 	public static void setCurrentWindow(ImageWindow win) {
 		if (win==null || win.isClosed() || win.getImagePlus()==null) // deadlock-"wait to lock"
 			return;
+		setProgramWindow(win);      // only if called by a program, i.e., not on the EDT
 		//IJ.log("setCurrentWindow: "+win.getImagePlus().getTitle()+" ("+(currentWindow!=null?currentWindow.getImagePlus().getTitle():"null") + ")");
 		setWindow(win);
 		tempImageTable.remove(Thread.currentThread());
@@ -99,20 +106,22 @@ public class WindowManager {
 
 	/** Returns the active ImagePlus. */
 	private static ImagePlus getActiveImage() {
-		if (currentWindow!=null)
-			return currentWindow.getImagePlus();
-		else if (frontWindow!=null && (frontWindow instanceof ImageWindow))
-			return frontWindow!=null?((ImageWindow)frontWindow).getImagePlus():null;
-		else if (imageList.size()>0) {	
+		ImageWindow cWindow = currentWindow;   // local copies: other threads may change the fields
+		Window fWindow = frontWindow;
+		if (cWindow!=null)
+			return cWindow.getImagePlus();
+		else if (fWindow instanceof ImageWindow)
+			return ((ImageWindow)fWindow).getImagePlus();
+		ImageWindow[] windows = getImageWindows();
+		if (windows.length>0) {
 			ImagePlus imp = getFocusManagerActiveImage();
 			if (imp!=null)
 				return imp;
-			ImageWindow win = (ImageWindow)imageList.get(imageList.size()-1);
-			return win.getImagePlus();
+			return windows[windows.length-1].getImagePlus();
 		} else
 			return Interpreter.getLastBatchModeImage(); 
 	}
-	
+
 	private static ImagePlus getFocusManagerActiveImage() {
 		if (IJ.isMacro())
 			return null;
@@ -156,19 +165,64 @@ public class WindowManager {
 		return frontFrame;
 	}
 
+
+	/** Called when the image window 'win' gets activated, e.g. by the operating system's
+	 *  window manager putting 'win' to the front or the user selecting the image with the
+	 *  mouse or keyboard.
+	 *  Returns true if the activation is most likely unwanted, i.e., if a window was closed
+	 *  and a program has selected or displayed another window less than ACTIVATION_GUARD_TIME
+	 *  ago: When a window is closed, the window manager of the operating system
+	 *  activates another window (usually the previously active one), sometimes with a delay.
+	 *  If a program (macro, script or plugin) has meanwhile selected or displayed another image,
+	 *  that late activation would make the wrong image the current one.
+	 *  A user is less likely to click into another window within the ACTIVATION_GUARD_TIME period.
+	 *  If this happens nevertheless, the click is ignored, but the user will see that the click
+	 *  did not work. */
+	public static boolean isUnwantedActivation(Window win) {
+		Window pWindow = programWindow;
+		long now = System.currentTimeMillis();
+		return pWindow!=null && pWindow!=win && pWindow.isShowing()
+				&& now-programWindowTime < ACTIVATION_GUARD_TIME
+				&& now-lastCloseTime < ACTIVATION_GUARD_TIME;
+	}
+
+	/** Remembers the window that a program (plugin, macro, etc.) has selected, displayed or
+	 *  brought to the front. If another ImageWindow is activated thereafter within a short time
+	 *  (ACTIVATION_GUARD_TIME), its windowActivated and focusGained methods check
+	 *  isUnwantedActivation, to avoid that it becomes the current image if it shouldn't.
+	 *  A null argument stops the isUnwantedActivation guard (e.g., when waiting for the user
+	 *  to select an image).
+	 *  Does nothing when called on the EDT (=EventQueue), i.e., for activations by the user
+	 *  or the window manager of the operating system. */
+	public static void setProgramWindow(Window win) {
+		if (EventQueue.isDispatchThread())
+			return;
+		programWindow = win;
+		programWindowTime = System.currentTimeMillis();
+	}
+
+	/** Brings the window most recently selected or displayed by a program to the front again,
+	 *  after an unwanted activation of another window. Called by ImageWindow.windowActivated
+	 *  on the EDT. (On the EDT, Enqueuer.toFront runs immediately; it is used because it
+	 *  also de-iconifies the window if required.) */
+	public static void restoreProgramWindow() {
+		Window pWindow = programWindow;
+		if (pWindow!=null && pWindow.isShowing())
+			Enqueuer.toFront(pWindow);
+	}
+
 	/** Returns a list of the IDs of open images. Returns
 		null if no image windows are open. */
 	public synchronized static int[] getIDList() {
-		int nWindows = imageList.size();
+		ImageWindow[] windows = getImageWindows();
+		int nWindows = windows.length;
 		int[] batchModeImages = Interpreter.getBatchModeImageIDs();
 		int nBatchImages = batchModeImages.length;
 		if ((nWindows+nBatchImages)==0)
 			return null;
 		int[] list = new int[nWindows+nBatchImages];
-		for (int i=0; i<nWindows; i++) {
-			ImageWindow win = (ImageWindow)imageList.get(i);
-			list[i] = win.getImagePlus().getID();
-		}
+		for (int i=0; i<nWindows; i++)
+			list[i] = windows[i].getImagePlus().getID();
 		int index = 0;
 		for (int i=nWindows; i<nWindows+nBatchImages; i++)
 			list[i] = batchModeImages[index++];
@@ -179,6 +233,13 @@ public class WindowManager {
 		return list;
 	}
 
+	/** Returns a snapshot of the image window list. Use this instead of
+	 *  imageList.size() and imageList.get(i), which are not thread-safe
+	 *  when combined: another thread may remove a window in between. */
+	private static ImageWindow[] getImageWindows() {
+		return (ImageWindow[])imageList.toArray(new ImageWindow[0]); // Vector.toArray is synchronized
+	}
+	
 	/** Returns a list of the titles of all open images. */
 	public synchronized static String[] getImageTitles() {
 		int[] list = getIDList();
@@ -244,9 +305,9 @@ public class WindowManager {
 		if (imp2!=null)
 			return imp2;
 		ImagePlus imp = null;
-		for (int i=0; i<imageList.size(); i++) {
-			ImageWindow win = (ImageWindow)imageList.get(i);
-			imp2 = win.getImagePlus();
+		ImageWindow[] windows = getImageWindows();
+		for (int i=0; i<windows.length; i++) {
+			imp2 = windows[i].getImagePlus();
 			if (imageID==imp2.getID()) {
 				imp = imp2;
 				break;
@@ -269,8 +330,9 @@ public class WindowManager {
                 else
                 	return list[n-1];
             } else {
-            	if (n>imageList.size()) return 0;
-                ImageWindow win = (ImageWindow)imageList.get(n-1);
+            	ImageWindow[] windows = getImageWindows();
+            	if (n>windows.length) return 0;
+                ImageWindow win = windows[n-1];
                 if (win!=null)
                     return win.getImagePlus().getID();
                 else
@@ -329,10 +391,9 @@ public class WindowManager {
 	static boolean isDuplicateName(String name) {
 		if (name==null)
 			return false;
-		int n = imageList.size();
-		for (int i=0; i<n; i++) {
-			ImageWindow win = (ImageWindow)imageList.get(i);
-			String name2 = win.getImagePlus().getTitle();
+		ImageWindow[] windows = getImageWindows();
+		for (int i=0; i<windows.length; i++) {
+			String name2 = windows[i].getImagePlus().getTitle();
 			if (name.equals(name2))
 				return true;
 		}
@@ -389,6 +450,7 @@ public class WindowManager {
 
 	/** Removes the specified window from the Window menu. */
 	public static void removeWindow(Window win) {
+		lastCloseTime = System.currentTimeMillis(); // the window manager may activate another window soon (see isUnwantedActivation)
 		if (win instanceof ImageWindow)
 			removeImageWindow((ImageWindow)win);
 		else {
@@ -441,7 +503,7 @@ public class WindowManager {
 			frontFrame = (Frame)win;
     }
 
-	/** The specified frame becomes the front window, the one returnd by getFrontWindow(). */
+	/** The specified frame becomes the front window, the one returned by getFrontWindow(). */
 	public static void setWindow(Frame win) {
 		frontWindow = win;
 		frontFrame = win;
@@ -451,8 +513,8 @@ public class WindowManager {
     }
     
 	/** Closes all windows. Stops and returns false if an image or Editor "save changes" dialog is canceled.
-	 *  Not synchronized on WindowManager.class: closing waits for the event dispatch thread
-	 *  (dispose, "save changes?" dialogs), which may need that lock (deadlock) */
+	 *  To avoid a deadlock, has its own lock for synchronization: closing waits for the event dispatch thread
+	 *  (dispose, "save changes?" dialogs), which may need the WindowManager's lock. */
 	public static boolean closeAllWindows() {
 		synchronized(closeAllLock) {
 			return closeAllWindows2();
@@ -461,8 +523,9 @@ public class WindowManager {
 
 	private static boolean closeAllWindows2() {
 		Prefs.closingAll = true;
-		while (imageList.size()>0) {
-			if (!((ImageWindow)imageList.get(0)).close()) {
+		ImageWindow[] windows;
+		while ((windows=getImageWindows()).length>0) {
+			if (!windows[0].close()) {
 				Prefs.closingAll = false;
 				return false;
 			}
@@ -508,16 +571,18 @@ public class WindowManager {
 	/** Activates the next image window on the window list. */
 	public static void putBehind() {
 		if (IJ.debugMode) IJ.log("putBehind");
-		if (imageList.size()<1 || currentWindow==null)
+		ImageWindow[] windows = getImageWindows();
+		ImageWindow cWindow = currentWindow;
+		if (windows.length<1 || cWindow==null)
 			return;
-		int index = imageList.indexOf(currentWindow);
+		int index = imageList.indexOf(cWindow);
 		ImageWindow win = null;
 		int count = 0;
 		do {
 			index--;
-			if (index<0) index = imageList.size()-1;
-			win = (ImageWindow)imageList.get(index);
-			if (++count==imageList.size()) return;
+			if (index<0 || index>=windows.length) index = windows.length-1;
+			win = windows[index];
+			if (++count==windows.length) return;
 		} while (win instanceof HistogramWindow || win instanceof PlotWindow);
 		if (win==null) return;
 		ImagePlus imp = win.getImagePlus();
@@ -621,8 +686,9 @@ public class WindowManager {
 	}
     
 	public static void showList() {
-		for (int i=0; i<imageList.size(); i++) {
-			ImageWindow win = (ImageWindow)imageList.get(i);
+		ImageWindow[] windows = getImageWindows();
+		for (int i=0; i<windows.length; i++) {
+			ImageWindow win = windows[i];
 			ImagePlus imp = win.getImagePlus();
 			IJ.log(i + " " + imp.getTitle() + (win==currentWindow?"*":"")+" "+imp.getID());
 		}

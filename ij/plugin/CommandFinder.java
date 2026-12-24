@@ -30,6 +30,7 @@ import ij.plugin.frame.Editor;
 import ij.process.ImageProcessor;
 import ij.gui.GUI;
 import ij.gui.HTMLDialog;
+import ij.gui.Enqueuer;
 import java.awt.*;
 import java.awt.event.*;
 import java.util.*;
@@ -433,7 +434,18 @@ public class CommandFinder implements PlugIn, ActionListener, WindowListener, Ke
 	 *            field. It is ignored if contains an invalid query (ie, if it
 	 *            is either <tt>null</tt> or <tt>empty</tt>).
 	 */
-	public void run(String initialSearch) {
+	public void run(final String initialSearch) {
+		if (EventQueue.isDispatchThread())
+			run2(initialSearch);
+		else
+			Enqueuer.runAndWait(new Runnable() {public void run() {
+				run2(initialSearch);
+			}}, Enqueuer.WAIT_TIMEOUT);   // wait (max. 2 s) until shown
+	}
+
+	/** Creates (or brings to the front) the Command Finder window. Swing components must be created
+	 *  and modified on the Event Dispatch Thread (EDT; the EventQueue thread); thus called on the EDT. */
+	private void run2(String initialSearch) {
 		if (frame != null) {
 			if (initialSearch != null && !initialSearch.isEmpty()) {
 				frame.dispose(); // Rebuild dialog with new search string

@@ -2,10 +2,13 @@ package ij.plugin.frame;
 import java.awt.*;
 import java.awt.event.*;
 import ij.*;
+import ij.gui.Enqueuer;
 import ij.plugin.*;
 
 /**  This is a closeable window that plugins can extend. */
 public class PlugInFrame extends Frame implements PlugIn, WindowListener, FocusListener {
+	private volatile boolean disposed;  // a show() queued for the EDT is not done any more, see show()
+
 
 	String title;
 	
@@ -35,6 +38,37 @@ public class PlugInFrame extends Frame implements PlugIn, WindowListener, FocusL
     	}
     }
     
+	/** Overrides show(), which is also called by setVisible(true). Plugins usually call it
+	 *  at the end of their run method, i.e., not on the Event Dispatch Thread (EDT;
+	 *  the EventQueue thread). Then the window is shown on the EDT, i.e., possibly later
+	 *  (not if it has been disposed in the meanwhile). On the EDT, it is shown immediately. */
+	public void show() {
+		if (EventQueue.isDispatchThread())
+			super.show();
+		else {
+			disposed = false;           // a disposed window may be shown again (as in AWT)
+			Enqueuer.runAndWait(new Runnable() {public void run() {   // wait (max. 2 s) until shown
+				if (!disposed)
+					show();             // now on the EDT
+			}}, Enqueuer.WAIT_TIMEOUT);
+		}
+	}
+
+	/** Brings this window to the front; when not called on the EDT, this is done on the EDT
+	 *  (after showing it, if this is still queued) */
+	public void toFront() {
+		if (EventQueue.isDispatchThread())
+			super.toFront();
+		else
+			Enqueuer.toFront(this);     // calls this method again, on the EDT
+	}
+
+	/** Disposes this window; a show() that is still queued (called before) will not show it */
+	public void dispose() {
+		disposed = true;
+		super.dispose();
+	}
+
     /** Closes this window. */
     public void close() {
 		//setVisible(false);

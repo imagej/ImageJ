@@ -168,8 +168,6 @@ public class Editor extends PlugInFrame implements ActionListener, ItemListener,
 		pack();
 		setFont();
 		positionWindow();
-		if (addRunBar)
-			ta.requestFocus(); // needed for selections to show
 		if (!IJ.isJava18() && !IJ.isLinux())
 			insertSpaces = false;
 	}
@@ -281,7 +279,16 @@ public class Editor extends PlugInFrame implements ActionListener, ItemListener,
 		setTitle(title);
 	}
 	
-	public void create(String name, String text) {
+	/** Sets the text and title and shows the window (except for '//@AutoInstallAndHide' macros).
+	 *  May be called from any thread; done on the Event Dispatch Thread (EDT; the EventQueue thread),
+	 *  this method waits until it is done. */
+	public void create(final String name, final String text) {
+		Enqueuer.runAndWait(new Runnable() {public void run() {
+			create2(name, text);
+		}});
+	}
+
+	private void create2(String name, String text) {
 		ta.append(text);
 		if (IJ.isMacOSX()) IJ.wait(25); // needed to get setCaretPosition() on OS X
 		ta.setCaretPosition(0);
@@ -338,7 +345,7 @@ public class Editor extends PlugInFrame implements ActionListener, ItemListener,
 				dontShowWindow = true;		
 		}
 		if (IJ.getInstance()!=null && !dontShowWindow)
-			show();
+			showAndFocus();
 		if (dontShowWindow) {
 			dispose();
 			dontShowWindow = false;
@@ -417,26 +424,47 @@ public class Editor extends PlugInFrame implements ActionListener, ItemListener,
 		}
 	}
 
+	/** Returns the text. When not called on the EDT, waits for the EDT, so the text
+	 *  includes all modifications queued before (e.g., by a macro 'print' to this window). */
 	public String getText() {
 		if (ta==null)
 			return "";
-		else
-			return ta.getText();
+		else {
+			String text = Enqueuer.getText(ta);
+			return text==null ? "" : text;
+		}
 	}
 
 	public TextArea getTextArea() {
 		return ta;
 	}
 
-	public void display(String title, String text) {
+	/** Replaces the text and title and shows the window. May be called from any thread;
+	 *  done on the EDT, this method waits until it is done. */
+	public void display(final String title, final String text) {
+		Enqueuer.runAndWait(new Runnable() {public void run() {
+			display2(title, text);
+		}});
+	}
+
+	private void display2(String title, String text) {
 		ta.selectAll();
 		ta.replaceRange(text, ta.getSelectionStart(), ta.getSelectionEnd());
 		ta.setCaretPosition(0);
 		setWindowTitle(title);
 		changes = false;
 		if (IJ.getInstance()!=null)
-			show();
+			showAndFocus();
 		WindowManager.setWindow(this);
+	}
+
+	/** Shows the window; with run bar, the text area gets the focus (needed for selections to show).
+	 *  The focus must not be requested before showing: With Java 6 on Mac, this breaks the activation
+	 *  of all windows thereafter (and thus the menu bar transfer between ImageJ and image windows). */
+	private void showAndFocus() {
+		show();
+		if (runButton!=null)
+			ta.requestFocus();
 	}
 
 	void save() {
@@ -498,16 +526,16 @@ public class Editor extends PlugInFrame implements ActionListener, ItemListener,
 			text = ta.getSelectedText();
 		Interpreter.abort();  // abort any currently running macro
 		if (checkForCurlyQuotes) {
-			// replace curly quotes with standard quotes
- 			text = text.replaceAll("\u201C", "\""); 
-			text = text.replaceAll("\u201D", "\"");
-			if (start==end)
-				ta.setText(text);
-			else {
-				String text2 = ta.getText();
- 				text2 = text2.replaceAll("\u201C", "\""); 
+			// replace curly quotes with standard quotes; only if there are some
+			// (setText would mark the text as changed and reset the scroll position)
+			String text2 = ta.getText();
+			if (text2.indexOf('\u201C')>=0 || text2.indexOf('\u201D')>=0) {
+				text = text.replaceAll("\u201C", "\"");
+				text = text.replaceAll("\u201D", "\"");
+				text2 = text2.replaceAll("\u201C", "\"");
 				text2 = text2.replaceAll("\u201D", "\"");
 				ta.setText(text2);
+				changes = true;
 			}
 			checkForCurlyQuotes = false;
 		}
@@ -1243,10 +1271,14 @@ public class Editor extends PlugInFrame implements ActionListener, ItemListener,
 		interactiveMode = true;
 	}
 	
-	public void insertText(String text) {
-		if (ta==null) return;			
-		int start = ta.getSelectionStart( );
-		ta.replaceRange("  "+text+"\n", start, start);
+	/** Inserts a line at the cursor position. May be called from any thread;
+	 *  done on the EDT, i.e., possibly later. */
+	public void insertText(final String text) {
+		if (ta==null) return;
+		Enqueuer.runLater(new Runnable() {public void run() {
+			int start = ta.getSelectionStart( );
+			ta.replaceRange("  "+text+"\n", start, start);
+		}});
 	}
 		
 	public void keyTyped(KeyEvent e) {
@@ -1688,8 +1720,9 @@ public class Editor extends PlugInFrame implements ActionListener, ItemListener,
 		return sizes[fontSizeIndex];
 	}
 
+	/** Appends text. May be called from any thread; done on the EDT, i.e., possibly later. */
 	public void append(String s) {
-		ta.append(s);
+		Enqueuer.append(ta, s);
 	}
 
 	public void setIsMacroWindow(boolean mw) {
@@ -1727,9 +1760,9 @@ public class Editor extends PlugInFrame implements ActionListener, ItemListener,
 		Window win = WindowManager.getActiveWindow();
 		if (win!=this)
 			IJ.wait(50);
-		toFront();
+		toFront();                      // debug runs in the macro thread: PlugInFrame.toFront uses the Enqueuer
 		previousLine = n;
-		String text = ta.getText();
+		String text = getText();
 		if (IJ.isWindows())
 			text = text.replaceAll("\r\n", "\n");
 		char[] chars = new char[text.length()];
@@ -1751,7 +1784,7 @@ public class Editor extends PlugInFrame implements ActionListener, ItemListener,
 		if (debugStart==1) debugStart = 0;
 		if ((debugStart==0||debugStart==len) && debugEnd==len)
 			return 0; // skip code added with Interpreter.setAdditionalFunctions()
-		ta.select(debugStart, debugEnd);
+		Enqueuer.select(ta, debugStart, debugEnd);
 		if (debugWindow!=null && !debugWindow.isShowing()) {
 			interp.setDebugger(null);
 			debugWindow = null;

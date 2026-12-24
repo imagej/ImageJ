@@ -288,28 +288,44 @@ public class TextPanel extends Panel implements AdjustmentListener,
 		return chars2;
 	}
 	
-	synchronized void adjustVScroll() {
-		if(iRowHeight==0) return;
-		Dimension d = tc.getSize();
-		int value = iY/iRowHeight;
-		int visible = d.height/iRowHeight;
-		int maximum = iRowCount+1;
-		if (visible<0) visible=0;
-		if (visible>maximum) visible=maximum;
-		if (value>(maximum-visible)) value=maximum-visible;
-		sbVert.setValues(value,visible,0,maximum);
-		iY=iRowHeight*value;
+	/** Adjusts the vertical scrollbar to the number of lines.
+	 *  The scrollbar is set via the Enqueuer, not while holding the lock of this TextPanel:
+	 *  with accessibility software, Scrollbar.setValues may wait for the
+	 *  Event Dispatch Thread (EDT; the EventQueue thread), which may wait for this lock (in paint). */
+	void adjustVScroll() {
+		int value, visible, maximum;
+		synchronized(this) {
+			if(iRowHeight==0) return;
+			Dimension d = tc.getSize();
+			value = iY/iRowHeight;
+			visible = d.height/iRowHeight;
+			maximum = iRowCount+1;
+			if (visible<0) visible=0;
+			if (visible>maximum) visible=maximum;
+			if (value>(maximum-visible)) value=maximum-visible;
+			iY=iRowHeight*value;
+		}
+		Enqueuer.setValues(sbVert, value, visible, 0, maximum);
 	}
 
-	synchronized void adjustHScroll() {
-		if (iRowHeight==0) return;
-		Dimension d = tc.getSize();
-		int w=0;
-		for (int i=0; i<iColCount; i++)
-			w+=iColWidth[i];
-		iGridWidth=w;
-		sbHoriz.setValues(iX,d.width,0,iGridWidth);
-		iX=sbHoriz.getValue();
+	/** Adjusts the horizontal scrollbar to the column widths.
+	 *  The scrollbar is set via the Enqueuer, see adjustVScroll. */
+	void adjustHScroll() {
+		int value, visible, maximum;
+		synchronized(this) {
+			if (iRowHeight==0) return;
+			Dimension d = tc.getSize();
+			int w=0;
+			for (int i=0; i<iColCount; i++)
+				w+=iColWidth[i];
+			iGridWidth=w;
+			visible = Math.max(Math.min(d.width, iGridWidth), 0);
+			if (iX>iGridWidth-visible) iX=iGridWidth-visible;  // as Scrollbar.setValues would limit it
+			if (iX<0) iX=0;
+			value = iX;
+			maximum = iGridWidth;
+		}
+		Enqueuer.setValues(sbHoriz, value, visible, 0, maximum);
 	}
 
 	public void adjustmentValueChanged (AdjustmentEvent e) {
@@ -670,7 +686,11 @@ public class TextPanel extends Panel implements AdjustmentListener,
 			flush();
 			rt2.show("Results");
 		} else {
-			tw.setTitle(title2);
+			final TextWindow tw2 = tw;
+			final String title3 = title2;
+			Enqueuer.runAndWait(new Runnable() {public void run() {
+				tw2.setTitle(title3);       // done before rt2.show, which finds the window by its title
+			}});
 			title = title2;
 			rt2.show(title);
 		}

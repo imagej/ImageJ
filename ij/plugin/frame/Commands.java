@@ -140,12 +140,15 @@ public class Commands extends PlugInFrame implements ActionListener, ItemListene
 			return cmd2;
 		String cmd1 = command;
 		if (cmd1==null || !cmd1.equals(cmd2)) {
-			try {
-				list.remove(cmd2);
-			} catch(Exception e) {}
-			if (list.getItemCount()>=MAX_COMMANDS)
-				list.remove(getDividerIndex()-1);
-			list.add(cmd2, 0);
+			final String cmd = cmd2;
+			Enqueuer.runLater(new Runnable() {public void run() {  // called by the thread executing the command
+				try {
+					list.remove(cmd);
+				} catch(Exception e) {}
+				if (list.getItemCount()>=MAX_COMMANDS)
+					list.remove(getDividerIndex()-1);
+				list.add(cmd, 0);
+			}});
 		}
 		command = null;
 		return cmd2;

@@ -148,6 +148,7 @@ class PixelInspector extends PlugInFrame
 	int digits;						//decimal fraction digits to display
 	boolean expMode;				//whether to display the data in exp format
 	ImageCanvas canvas;				//the canvas of imp
+	private volatile boolean closed;	//set when closed; the background thread terminates
 	Thread bgThread;				//thread for output (in the background)
 	Label[] labels;					//the display fields
 	//Label prefsLabel = new Label("Prefs\u2026");
@@ -210,11 +211,13 @@ class PixelInspector extends PlugInFrame
 	}
 
 	public void close() {
+		closed = true;
 		super.close();			   //also does WindowManager.removeWindow(this);
 		Prefs.saveLocation(PREFS_KEY+"loc", getLocation());
 		removeImageListeners();
 		 synchronized(this) {				 //terminate the background thread
-			bgThread.interrupt();
+			if (bgThread != null)
+				bgThread.interrupt();
 		}
 		instance = null;
 		tool.pi = null;
@@ -231,17 +234,23 @@ class PixelInspector extends PlugInFrame
 		}
 	}
 
-	private void addImageListeners() {
+	/** Returns false and closes the PixelInspector if the image has no window (any more) */
+	private boolean addImageListeners() {
 		imp.addImageListener(this);
 		ImageWindow win = imp.getWindow();
-		if (win == null) close();
+		if (win == null) {
+			close();
+			return false;
+		}
 		canvas = win.getCanvas();
 		canvas.addKeyListener(this);
+		return true;
 	}
 
 	private void removeImageListeners() {
 		imp.removeImageListener(this);
-		canvas.removeKeyListener(this);
+		if (canvas != null)
+			canvas.removeKeyListener(this);
 	}
 
 	//ImageListener
@@ -323,7 +332,7 @@ class PixelInspector extends PlugInFrame
 	// the background thread for updating the table
 	public void run() {
 		boolean doFullUpdate = false;
-		while (true) {
+		while (!closed) {
 			if (doFullUpdate) {
 				setCalibration();
 			}
@@ -341,16 +350,20 @@ class PixelInspector extends PlugInFrame
 					nextUpdate = 0;
 				}
 			}
-		} //while (true)
+		} //while (!closed)
 	}
 
-	/** get the surrounding pixels and display them */
+	/** get the surrounding pixels and display them.
+	 *  Called by the background thread; the labels are set on the Event Dispatch Thread (EDT) */
 	void writeNumbers() {
 		if (imp.getID()!=id || imp.getBitDepth()!=bitDepth) {	//has the image changed?
 			removeImageListeners();
-			addImageListeners();
-			initializeLabels();
-			this.pack();
+			if (!addImageListeners())
+				return;                     // closed, the image has no window
+			Enqueuer.runLater(new Runnable() {public void run() {
+				initializeLabels();
+				pack();
+			}});
 			id = imp.getID();
 			bitDepth = imp.getBitDepth();
 			nextUpdate = FULL_UPDATE;
@@ -358,17 +371,21 @@ class PixelInspector extends PlugInFrame
 		}
 		ImageProcessor ip = imp.getProcessor();
 		if (ip == null) return;
+		final Label[] labels = this.labels;	//may be replaced on the EDT (settings dialog), use the current one
+		int size = (int)Math.round(Math.sqrt(labels.length));
+		int radius = (size-2)/2;			//of this labels array
+		final String[] texts = new String[labels.length];
 		int width = ip.getWidth();
 		int height = ip.getHeight();
 		int x0 = this.x0;		//class variables may change asynchronously, fixed values needed here
 		int y0 = this.y0;
 		int p = 1;	  //pointer in labels array
 		for (int x = x0-radius; x <= x0+radius; x++,p++)
-			labels[p].setText(x>=0&&x<width ? Integer.toString(x) : " ");
+			texts[p] = x>=0&&x<width ? Integer.toString(x) : " ";
 		for (int y = y0-radius; y <= y0+radius; y++) {
 			boolean yInside = y>=0&&y<height;
 			int yDisplay =	(Analyzer.getMeasurements() & Measurements.INVERT_Y)!=0 ? height-y-1 : y;
-			labels[p].setText(yInside ? Integer.toString(yDisplay) : " ");
+			texts[p] = yInside ? Integer.toString(yDisplay) : " ";
 			p++;
 			for (int x = x0-radius; x <= x0+radius; x++,p++) {
 				if (x>=0&&x<width&&yInside) {
@@ -377,19 +394,26 @@ class PixelInspector extends PlugInFrame
 						int r = (c&0xff0000)>>16;
 						int g = (c&0xff00)>>8;
 						int b = c&0xff;
-						labels[p].setText(r+","+g+","+b);
+						texts[p] = r+","+g+","+b;
 					} else if (ip instanceof ColorProcessor && rgbDisplayType == RGB_HEX)
-						labels[p].setText(int2hex(ip.getPixel(x,y),6));
+						texts[p] = int2hex(ip.getPixel(x,y),6);
 					else if ((ip instanceof ByteProcessor || ip instanceof ShortProcessor) && grayDisplayType == GRAY_RAW)
-						labels[p].setText(Integer.toString(ip.getPixel(x,y)));
+						texts[p] = Integer.toString(ip.getPixel(x,y));
 					else if ((ip instanceof ByteProcessor || ip instanceof ShortProcessor) && grayDisplayType == GRAY_HEX)
-						labels[p].setText(int2hex(ip.getPixel(x,y), ip instanceof ByteProcessor ? 2 : 4));
+						texts[p] = int2hex(ip.getPixel(x,y), ip instanceof ByteProcessor ? 2 : 4);
 					else
-						labels[p].setText(stringOf(ip.getPixelValue(x,y), digits, expMode));
+						texts[p] = stringOf(ip.getPixelValue(x,y), digits, expMode);
 				} else
-					labels[p].setText(" ");
+					texts[p] = " ";
 			}
 		} //for y
+		Enqueuer.runLater(new Runnable() {public void run() {
+			if (labels != PixelInspector.this.labels)
+				return;							//labels replaced meanwhile, a new update will follow
+			for (int i=1; i<labels.length; i++)
+				if (texts[i] != null)
+					labels[i].setText(texts[i]);
+		}});
 	}
 
 	/** initialize content of the labels to make sure we have enough space */

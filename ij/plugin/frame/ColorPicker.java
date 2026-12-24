@@ -64,13 +64,18 @@ public class ColorPicker extends PlugInDialog {
 		IJ.notifyEventListeners(IJEventListener.COLOR_PICKER_CLOSED);
 	}
 	
+	/** Updates the ColorPicker (if open) for the current foreground and background colors.
+	 *  May be called from any thread; the update is done on the
+	 *  Event Dispatch Thread (EDT), possibly later. */
 	public static void update() {
-		ColorPicker cp = instance;
+		final ColorPicker cp = instance;
 		if (cp!=null && cp.colorCanvas!=null) {
-			cp.cg.refreshBackground(false);
-			cp.cg.refreshForeground(false);
-			cp.colorCanvas.repaint();
-			cp.colorField.setText(Colors.colorToString(Toolbar.getForegroundColor()));
+			Enqueuer.runLater(new Runnable() {public void run() {
+				cp.cg.refreshBackground(false);
+				cp.cg.refreshForeground(false);
+				cp.colorCanvas.repaint();
+				cp.colorField.setText(Colors.colorToString(Toolbar.getForegroundColor()));
+			}});
 		}
 	}
 	

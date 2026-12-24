@@ -15,6 +15,8 @@ import java.util.ArrayList;
 	@see TextPanel
 */
 public class TextWindow extends Frame implements ActionListener, FocusListener, ItemListener {
+	private volatile boolean closed;   // set by dispose(); a show() queued for the EDT is not done any more
+
 
 	public static final String LOC_KEY = "results.loc";
 	public static final String WIDTH_KEY = "results.width";
@@ -128,8 +130,39 @@ public class TextWindow extends Frame implements ActionListener, FocusListener, 
 			if (!IJ.debugMode)
 				GUI.centerOnImageJScreen(this);
 		}
-		show();
+		showOnEDT();
 		WindowManager.setWindow(this);
+	}
+
+	/** Shows this window. If not called on the Event Dispatch Thread (EDT; the EventQueue thread),
+	 *  the window is shown on the EDT, i.e., possibly later (unless closed in the meanwhile). */
+	/** Shows the window on the Event Dispatch Thread (EDT; the EventQueue thread).
+	 *  If called from another thread, waits until the window is shown (but at most 2 seconds,
+	 *  in case the caller holds a lock that the EDT needs). Otherwise, the operating system
+	 *  might activate the new window only after the caller has brought another window to the
+	 *  front (seen on Windows: a macro's 'Table.get' then accesses the wrong table). */
+	private void showOnEDT() {
+		if (EventQueue.isDispatchThread())
+			show();
+		else
+			Enqueuer.runAndWait(new Runnable() {public void run() {
+				if (!closed)
+					show();
+			}}, Enqueuer.WAIT_TIMEOUT);
+	}
+
+	/** Brings this window to the front; on the EDT, i.e., possibly later if called from another thread */
+	public void toFront() {
+		if (EventQueue.isDispatchThread())
+			super.toFront();
+		else
+			Enqueuer.toFront(this);         // calls this method again, on the EDT
+	}
+
+	/** Disposes this window; a show() that is still queued (see showOnEDT) will not show it */
+	public void dispose() {
+		closed = true;
+		super.dispose();
 	}
 
 	/**
@@ -147,7 +180,7 @@ public class TextWindow extends Frame implements ActionListener, FocusListener, 
 		if (openFile(path)) {
 			WindowManager.addWindow(this);
 			setSize(width, height);
-			show();
+			showOnEDT();
 			WindowManager.setWindow(this);
 		} else
 			dispose();
@@ -389,7 +422,7 @@ public class TextWindow extends Frame implements ActionListener, FocusListener, 
     	monospaced = b;
 		Frame log = WindowManager.getFrame("Log");
 		if (log!=null && (log instanceof TextWindow)) {
-			((TextWindow)log).monospacedButton.setState(monospaced);
+			Enqueuer.setState(((TextWindow)log).monospacedButton, monospaced);
 			((TextWindow)log).setFont();
 		}
     }

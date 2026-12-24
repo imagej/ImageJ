@@ -69,6 +69,7 @@ public class Fitter extends PlugInFrame implements PlugIn, ItemListener, ActionL
 		textArea.setFont(new Font("Monospaced", Font.PLAIN, 12));
 		if (IJ.isLinux()) textArea.setBackground(Color.white);
 		textArea.append(text);
+		GUI.addSelectAllShortcut(textArea);
 		add("Center", textArea);
 		GUI.scale(this);
 		pack();
@@ -144,10 +145,13 @@ public class Fitter extends PlugInFrame implements PlugIn, ItemListener, ActionL
 	double sqr(double x) {return x*x;}
 	
 	boolean getData() {
-		textArea.selectAll();
-		String text = textArea.getText();
-		text = zapGremlins(text);
-		textArea.select(0,0);
+		final String[] textHolder = new String[1];
+		Enqueuer.runAndWait(new Runnable() {public void run() {  // called by the curve fitting thread
+			textArea.selectAll();
+			textHolder[0] = textArea.getText();
+			textArea.select(0,0);
+		}});
+		String text = zapGremlins(textHolder[0]);
 		StringTokenizer st = new StringTokenizer(text, " \t\n\r,");
 		int nTokens = st.countTokens();
 		if (nTokens<4 || (nTokens%2)!=0) {
@@ -241,6 +245,8 @@ public class Fitter extends PlugInFrame implements PlugIn, ItemListener, ActionL
 				copy();
 			else if (cmd.equals("Paste"))
 				paste();
+			else if (cmd.equals("Select All"))   // from the ImageJ menu bar (Mac)
+				textArea.selectAll();
 			return;
 		}
 		try {

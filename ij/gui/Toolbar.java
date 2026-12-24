@@ -872,19 +872,13 @@ public class Toolbar extends Canvas implements MouseListener, MouseMotionListene
 		String previousName = getToolName();
 		previousTool = current;
 		current = tool;
-		Graphics g = this.getGraphics();
-		if (g==null)
+		if (!isDisplayable())       // (previously: no Graphics)
 			return;
 		down[current] = true;
 		if (current!=previousTool)
 			down[previousTool] = false;
-		Graphics2D g2d = (Graphics2D)g;
-		g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-		setStrokeWidth(g2d);
-		drawButton(g, previousTool);
-		drawButton(g, current);
-		if (null==g) return;
-		g.dispose();
+		repaintTool(previousTool);  // on the EDT
+		repaintTool(current);
 		showMessage(current);
 		if (IJ.recording()) {
 			String name = getName(current);
@@ -926,7 +920,7 @@ public class Toolbar extends Canvas implements MouseListener, MouseMotionListene
 	public void setColor(Color c) {
 		if (c!=null) {
 			foregroundColor = c;
-			drawButton(this.getGraphics(), DROPPER);
+			repaintTool(DROPPER);
 		}
 	}
 	
@@ -1066,7 +1060,17 @@ public class Toolbar extends Canvas implements MouseListener, MouseMotionListene
 		return buttonWidth;
 	}
 	
-	public static void repaintTool(int tool) {
+	/** Redraws the button of a tool. Drawing into the Toolbar must not happen concurrently
+	 *  with painting by the Event Dispatch Thread (EDT; the EventQueue thread); e.g. with the
+	 *  XRender pipeline on Linux, this can cause a ClassCastException (NullSurfaceData).
+	 *  Thus, if called from another thread, the button is drawn later, on the EDT. */
+	public static void repaintTool(final int tool) {
+		if (!EventQueue.isDispatchThread()) {
+			Enqueuer.runLater(new Runnable() {public void run() {
+				repaintTool(tool);
+			}});
+			return;
+		}
 		Toolbar tb = getInstance();
 		if (tb!=null) {
 			Graphics g = tb.getGraphics();
@@ -2129,9 +2133,7 @@ public class Toolbar extends Canvas implements MouseListener, MouseMotionListene
 	 	}
 		if (tool>0) {
 	 		instance.icons[tool] = icon;
-	 		Graphics2D g = (Graphics2D)instance.getGraphics();
-	 		instance.setStrokeWidth(g);
-	 		instance.drawButton(g, tool);
+	 		repaintTool(tool);      // on the EDT
 	 	}
 	}
 	

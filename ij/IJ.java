@@ -61,14 +61,17 @@ public class IJ {
 	private static ImageJ ij;
 	private static java.applet.Applet applet;
 	private static ProgressBar progressBar;
-	private static TextPanel textPanel;
+	private static volatile TextPanel textPanel;   // volatile: set on the EDT, read by other threads
 	private static String osname, osarch;
 	private static boolean isMac, isWin, isLinux, is64Bit;
 	private static int javaVersion;
 	private static boolean controlDown, altDown, spaceDown, shiftDown;
 	private static boolean macroRunning;
 	private static Thread previousThread;
-	private static TextPanel logPanel;
+	private static volatile TextPanel logPanel;
+	private static boolean creatingLogWindow;     // only accessed on the EDT (in createLogWindow)
+	private static volatile boolean logWindowTimeout;    // waiting for Log window creation has timed out
+	private static final long LOG_WINDOW_TIMEOUT = 2000; // max. time (ms) to wait for Log window creation
 	private static ClassLoader classLoader;
 	private static boolean memMessageDisplayed;
 	private static long maxMemory;
@@ -78,8 +81,9 @@ public class IJ {
 	private static Hashtable commandTable;
 	private static Vector eventListeners = new Vector();
 	private static String lastErrorMessage;
-	private static Properties properties;	private static DecimalFormat[] df;
-	private static DecimalFormat[] sf;
+	private static Properties properties;
+	private static DecimalFormat[] df;          // for d2s
+	private static DecimalFormat[] sf;          // for d2s, scientific notation
 	private static DecimalFormatSymbols dfs;
 	private static boolean trustManagerCreated;
 	private static String smoothMacro;
@@ -122,6 +126,16 @@ public class IJ {
 		df[8] = new DecimalFormat("0.00000000", dfs);
 		df[9] = new DecimalFormat("0.000000000", dfs);
 		df[0].setRoundingMode(RoundingMode.HALF_UP);
+		sf = new DecimalFormat[10];     // scientific notation; sf[0] is unused
+		sf[1] = new DecimalFormat("0.0E0", dfs);
+		sf[2] = new DecimalFormat("0.00E0", dfs);
+		sf[3] = new DecimalFormat("0.000E0", dfs);
+		sf[4] = new DecimalFormat("0.0000E0", dfs);
+		sf[5] = new DecimalFormat("0.00000E0", dfs);
+		sf[6] = new DecimalFormat("0.000000E0", dfs);
+		sf[7] = new DecimalFormat("0.0000000E0", dfs);
+		sf[8] = new DecimalFormat("0.00000000E0", dfs);
+		sf[9] = new DecimalFormat("0.000000000E0", dfs);
 	}
 			
 	static void init(ImageJ imagej, Applet theApplet) {
@@ -501,9 +515,10 @@ public class IJ {
 		Color defaultColor = new Color(255,255,245);
 		int defaultDelay = 500;
 		ImagePlus imp = WindowManager.getCurrentImage();
+		ImageWindow win = imp!=null ? imp.getWindow() : null;  // read once; the image may be closed by another thread
 		if (flashImage) {
 			options = options.replace("image", "");
-			if (imp!=null && imp.getWindow()!=null) {
+			if (win!=null) {
 				defaultColor = Color.black;
 				defaultDelay = 100;
 			}
@@ -517,16 +532,16 @@ public class IJ {
 		String colorString = null;
 		ImageJ ij = IJ.getInstance();
 		if (flashImage) {
-			Color previousColor = imp.getWindow().getBackground();
-			imp.getWindow().setBackground(color);
-			if (delay>0) {
-				wait(delay);			
-				imp.getWindow().setBackground(previousColor);
+			Color previousColor = Enqueuer.getBackground(win);  // after a pending reset of a previous flash
+			Enqueuer.setBackground(win, color);
+			if (delay>0 && previousColor!=null) {
+				wait(delay);
+				Enqueuer.setBackground(win, previousColor);
 			}
 		} else if (ij!=null) {
-			ij.getStatusBar().setBackground(color);
+			Enqueuer.setBackground(ij.getStatusBar(), color);
 			wait(delay);
-			ij.getStatusBar().setBackground(ij.backgroundColor);
+			Enqueuer.setBackground(ij.getStatusBar(), ij.backgroundColor);
 		}
 	}
 	
@@ -545,19 +560,80 @@ public class IJ {
 			System.out.println(s);
 	}
 
+	/** Creates the "Results" window (for the deprecated write and setColumnHeadings methods).
+	 *  As for the Log window, the window is created on the Event Dispatch Thread. */
 	private static void showResults() {
-		TextWindow resultsWindow = new TextWindow("Results", "", 400, 250);
-		textPanel = resultsWindow.getTextPanel();
-		textPanel.setResultsTable(Analyzer.getResultsTable());
+		Enqueuer.runAndWait(new Runnable() {public void run() {
+			if (textPanel!=null) return;   // created by another thread in the meanwhile
+			TextWindow resultsWindow = new TextWindow("Results", "", 400, 250);
+			TextPanel panel = resultsWindow.getTextPanel();
+			panel.setResultsTable(Analyzer.getResultsTable());
+			textPanel = panel;
+		}});
 	}
 
-	public static synchronized void log(String s) {
+	/** Displays a line of text in the Log window.
+	 *  The Log window is created or closed on the Event Dispatch Thread (EDT) without
+	 *  holding a lock (i.e., not synchronized); other Log operations do not wait for the EDT.
+	 *  Thus, IJ.log can be used from any thread, also when holding a lock, i.e., in a
+	 *  synchronized method or block.
+	 *  For creating or closing the Log window, IJ.log waits for the EDT, but at most
+	 *  2 seconds. This prevents a deadlock if the caller holds a lock that the EDT needs.
+	 *  After such a timeout, the window is created (or closed) later, when the EDT can do it;
+	 *  lines logged until then go to System.out, and a warning is shown in the Log window. */
+	public static void log(String s) {
 		if (s==null) return;
-		if (logPanel==null && ij!=null) {
-			TextWindow logWindow = new TextWindow("Log", "", 400, 250);
-			logPanel = logWindow.getTextPanel();
-			logPanel.setFont(new Font("SansSerif", Font.PLAIN, 16));
+		if (s.equals("\\Close")) {
+			if (ij!=null)
+				Enqueuer.runAndWait(new Runnable() {public void run() {
+					Frame f = WindowManager.getFrame("Log");
+					if (f!=null && (f instanceof TextWindow))
+						((TextWindow)f).close();
+				}}, LOG_WINDOW_TIMEOUT);
+			return;
 		}
+		// IJ.log calls other than \\Close: do we need to create the Log window?
+		if (logPanel==null && ij!=null && !logWindowTimeout && !s.equals("\\Closed")) {
+			boolean created = Enqueuer.runAndWait(new Runnable() {public void run() {
+				createLogWindow();   // also resets logWindowTimeout (if it runs after a timeout)
+			}}, LOG_WINDOW_TIMEOUT);
+			if (!created && !logWindowTimeout) {
+				logWindowTimeout = true; // further calls do not wait until the window is created
+				Enqueuer.runLater(new Runnable() {public void run() {  // after createLogWindow (the EventQueue keeps the order)
+					log("Warning: IJ.log had to wait too long for creating the Log window; probably called\n"+
+						"while holding a lock needed by the Event Dispatch Thread. Some lines logged before\n"+
+						"this message may be missing here; they were written to System.out, which is only\n"+
+						"visible if ImageJ was started from a terminal (command line).");
+				}});
+			}
+		}
+		log2(s);   // to the Log window; to System.out if the window does not exist (yet)
+	}
+
+	/** Creates the Log window. Only called on the Event Dispatch Thread (EDT), so no two
+	 *  threads can create it at the same time. Not synchronized: creating a window
+	 *  takes other locks (e.g., WindowManager), and threads waiting for the IJ.class
+	 *  lock in log2() must not wait for the window creation. */
+	private static void createLogWindow() {
+		if (logPanel==null && ij!=null && !creatingLogWindow) {
+			creatingLogWindow = true;   // in case window creation calls IJ.log (would be recursive)
+			try {
+				TextWindow logWindow = new TextWindow("Log", "", 400, 250);
+				TextPanel panel = logWindow.getTextPanel();
+				panel.setFont(new Font("SansSerif", Font.PLAIN, 16));
+				logPanel = panel;
+			} finally {
+				creatingLogWindow = false;
+			}
+		}
+		logWindowTimeout = false;
+	}
+
+	/** Writes to the Log window. Synchronized to keep the order of the lines;
+	 *  does not wait for the Event Dispatch Thread, so it cannot cause a deadlock. */
+	private static synchronized void log2(String s) {
+		if (logPanel==null && s.equals("\\Closed"))
+			return;
 		if (logPanel!=null) {
 			if (s.startsWith("\\"))
 				handleLogCommand(s);
@@ -570,7 +646,7 @@ public class IJ {
 					else
 						s = s+" ";
 				}
-				logPanel.append(s);
+				logPanel.append(s);  // ij.text.TextPanel, not an AWT TextComponent: no Enqueuer needed
 			}
 		} else {
 			LogStream.redirectSystem(false);
@@ -607,10 +683,6 @@ public class IJ {
 			logPanel.clear();
 		} else if (s.startsWith("\\Heading:")) {
 			logPanel.updateColumnHeadings(s.substring(10));
-		} else if (s.equals("\\Close")) {
-			Frame f = WindowManager.getFrame("Log");
-			if (f!=null && (f instanceof TextWindow))
-				((TextWindow)f).close();
 		} else
 			logPanel.append(s);
 	}
@@ -1002,30 +1074,15 @@ public class IJ {
 			return ""+n;
 		if (n==Float.MAX_VALUE) // divide by 0 in FloatProcessor
 			return "3.4e38";
-		double np = n;
-		if (n<0.0) np = -n;
-		if (decimalPlaces<0) synchronized(IJ.class) {
+		boolean scientific = decimalPlaces<0;
+		if (scientific)
 			decimalPlaces = -decimalPlaces;
-			if (decimalPlaces>9) decimalPlaces=9;
-			if (sf==null) {
-				if (dfs==null)
-					dfs = new DecimalFormatSymbols(Locale.US);
-				sf = new DecimalFormat[10];
-				sf[1] = new DecimalFormat("0.0E0",dfs);
-				sf[2] = new DecimalFormat("0.00E0",dfs);
-				sf[3] = new DecimalFormat("0.000E0",dfs);
-				sf[4] = new DecimalFormat("0.0000E0",dfs);
-				sf[5] = new DecimalFormat("0.00000E0",dfs);
-				sf[6] = new DecimalFormat("0.000000E0",dfs);
-				sf[7] = new DecimalFormat("0.0000000E0",dfs);
-				sf[8] = new DecimalFormat("0.00000000E0",dfs);
-				sf[9] = new DecimalFormat("0.000000000E0",dfs);
-			}
-			return sf[decimalPlaces].format(n); // use scientific notation
+		if (decimalPlaces>9)
+			decimalPlaces = 9;
+		DecimalFormat format = scientific ? sf[decimalPlaces] : df[decimalPlaces];
+		synchronized(format) {      // DecimalFormat is not thread-safe
+			return format.format(n);
 		}
-		if (decimalPlaces<0) decimalPlaces = 0;
-		if (decimalPlaces>9) decimalPlaces = 9;
-		return df[decimalPlaces].format(n);
 	}
 
     /** Converts a number to a rounded formatted string.
@@ -1587,24 +1644,35 @@ public class IJ {
 				return;
 			ImageWindow win = imp.getWindow();
 			if (win!=null) {
-				win.toFront();
-				win.setState(Frame.NORMAL);
+				Enqueuer.toFront(win);      // also de-iconifies; ignore late activations of other windows
 				WindowManager.setWindow(win);
 			}
+			if (EventQueue.isDispatchThread()) {  // activation happens on the EDT; we cannot wait for it here
+				if (win!=null)
+					WindowManager.setCurrentWindow(win);
+				return;
+			}
 			long start = System.currentTimeMillis();
-			// timeout after 1 second unless current thread is event dispatch thread
-			String thread = Thread.currentThread().getName();
-			int timeout = thread!=null&&thread.indexOf("EventQueue")!=-1?0:1000;
-			if (IJ.isMacOSX() && IJ.isJava18() && timeout>0)
+			int timeout = 1000;
+			if (IJ.isMacOSX() && IJ.isJava18())
 				timeout = 250;  //work around OS X/Java 8 window activation bug
+			long lastToFront = start;
 			while (true) {
 				wait(10);
 				imp = WindowManager.getCurrentImage();
 				if (imp!=null && imp.getID()==id)
 					return; // specified image is now active
-				if ((System.currentTimeMillis()-start)>timeout && win!=null) {
-					WindowManager.setCurrentWindow(win);
-					return;
+				long now = System.currentTimeMillis();
+				if (win!=null && now-lastToFront>=50) {
+					// Another window may have been activated after our toFront, e.g. by the
+					// window manager, giving the focus back after a window was closed: try again
+					Enqueuer.toFront(win);
+					lastToFront = now;
+				}
+				if ((System.currentTimeMillis()-start)>timeout) {
+					if (win!=null)
+						WindowManager.setCurrentWindow(win);
+					return; // (previously, without a window, this was an endless loop)
 				}
 			}
 		}
@@ -1613,11 +1681,13 @@ public class IJ {
 	/** Activates the window with the specified title. */
 	public static void selectWindow(String title) {
 		if (title.equals("ImageJ")&&ij!=null) {
-			ij.toFront();
+			Enqueuer.toFront(ij);
 			return;
 		}
 		long start = System.currentTimeMillis();
-		while (System.currentTimeMillis()-start<3000) { // 3 sec timeout
+		// 3 sec timeout for windows that are being opened; no waiting on the EDT (would block the GUI)
+		int timeout = EventQueue.isDispatchThread() ? 0 : 3000;
+		do {
 			Window win = WindowManager.getWindow(title);
 			if (win!=null && !(win instanceof ImageWindow)) {
 				selectWindow(win);
@@ -1634,17 +1704,18 @@ public class IJ {
 					}
 				}
 			}
-			wait(10);
-		}
+			if (timeout>0)
+				wait(10);
+		} while (System.currentTimeMillis()-start<timeout);
 		error("Macro Error", "No window with the title \""+title+"\" found.");
 	}
 	
 	static void selectWindow(Window win) {
-		if (win instanceof Frame) {
-			((Frame)win).toFront();
-			((Frame)win).setState(Frame.NORMAL);
-		} else
-			((Dialog)win).toFront();
+		Enqueuer.toFront(win);          // also de-iconifies Frames
+		if (EventQueue.isDispatchThread()) {  // activation happens on the EDT; we cannot wait for it here
+			WindowManager.setWindow(win);
+			return;
+		}
 		long start = System.currentTimeMillis();
 		while (true) {
 			wait(10);
@@ -2504,7 +2575,10 @@ public class IJ {
 			lineNumber = "\nMacro line number: " + interpreter.getLineNumber();
 		if (getInstance()!=null) {
 			s = IJ.getInstance().getInfo()+lineNumber+"\n \n"+s;
-			new TextWindow("Exception", s, 500, 340);
+			final String s2 = s;
+			Enqueuer.runLater(new Runnable() {public void run() {
+				new TextWindow("Exception", s2, 500, 340);
+			}});
 		} else
 			log(s);
 	}

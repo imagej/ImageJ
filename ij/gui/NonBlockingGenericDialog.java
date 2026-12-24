@@ -11,6 +11,7 @@ import java.awt.Frame;
 public class NonBlockingGenericDialog extends GenericDialog {
 	ImagePlus imp;                  //when non-null, this dialog gets closed when the image is closed
 	WindowListener windowListener;  //checking for whether the associated window gets closed
+	private boolean finished;       //dialog closed (OK, Cancel, disposed); guarded by 'this', see showDialog
 
 	public NonBlockingGenericDialog(String title) {
 		super(title, null);
@@ -19,7 +20,14 @@ public class NonBlockingGenericDialog extends GenericDialog {
 		instance = this;
 	}
 
-	public synchronized void showDialog() {
+	/** Shows the dialog and waits until it is closed (OK, Cancel, or closed otherwise).
+	 *  Must not be called on the Event Dispatch Thread (EDT; the EventQueue thread).
+	 *  Not synchronized while showing the dialog: the event handlers (e.g. actionPerformed,
+	 *  on the EDT) must not wait for the lock while this thread waits for the EDT. */
+	public void showDialog() {
+		synchronized(this) {
+			finished = false;
+		}
 		super.showDialog();
 		if (isMacro())
 			return;
@@ -45,9 +53,26 @@ public class NonBlockingGenericDialog extends GenericDialog {
 				win.addWindowListener(windowListener);
 			}
 		}
-		try {
-			wait();
-		} catch (InterruptedException e) { }
+		synchronized(this) {
+			try {
+				while (!finished)
+					wait();
+			} catch (InterruptedException e) { }
+		}
+	}
+
+	/** Ends waiting in showDialog */
+	private synchronized void setFinished() {
+		finished = true;
+		notifyAll();
+	}
+
+	/** Shows the dialog on the EDT (possibly later) if called from another thread */
+	public void setVisible(boolean b) {
+		if (b && !EventQueue.isDispatchThread())
+			Enqueuer.setVisible(this, true);    // calls this method again, on the EDT
+		else
+			super.setVisible(b);
 	}
 
 	/** Gets called if the associated image window is closed */
@@ -55,26 +80,27 @@ public class NonBlockingGenericDialog extends GenericDialog {
 		super.windowClosing(null);	// sets wasCanceled=true and does dispose()
 	}
 
-	public synchronized void actionPerformed(ActionEvent e) {
+	public void actionPerformed(ActionEvent e) {
 		super.actionPerformed(e);
 		if (!isVisible())
-			notify();
+			setFinished();
 	}
 
-	public synchronized void keyPressed(KeyEvent e) {
+	public void keyPressed(KeyEvent e) {
 		super.keyPressed(e);
 		if (wasOKed() || wasCanceled())
-			notify();
+			setFinished();
 	}
 
-    public synchronized void windowClosing(WindowEvent e) {
+	public void windowClosing(WindowEvent e) {
 		super.windowClosing(e);
 		if (wasOKed() || wasCanceled())
-			notify();
-    }
+			setFinished();
+	}
 
 	public void dispose() {
 		super.dispose();
+		setFinished();                  // e.g. when the associated image is closed (cancelDialogAndClose)
 		WindowManager.removeWindow(this);
 		if (imp != null) {
 			ImageWindow win = imp.getWindow();

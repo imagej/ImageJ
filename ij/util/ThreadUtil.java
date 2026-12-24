@@ -65,10 +65,13 @@ public class ThreadUtil {
 	 *  Note that ImageJ requires that all callables can run concurrently,
 	 *  and none of them must stay in the queue while others run.
 	 *  (This is required by the RankFilters, where the threads are not independent)
+	 *  The last callable is executed in the current thread (after starting the others),
+	 *  which would otherwise be idle while waiting.
 	 *  @param callables Array of tasks. If no return value is needed,
 	 *  best use <code>Callable<Void></code> (then the <code>Void call()</code> method
 	 *  should return null). If the array size is 1, the <code>call()</code> method
-	 *  is executed in the current thread.
+	 *  is executed in the current thread (and exceptions are reported by
+	 *  IJ.handleException; otherwise they are logged).
 	 *  @return Array of the <code>java.util.concurrent.Future</code>s,
 	 *  corresponding to the callables. If the call methods of the callables
 	 *  return results, the get() methods of these Futures may be used to get the results.
@@ -92,9 +95,19 @@ public class ThreadUtil {
 				}	
 			};
 			return futures;
+		} else if (callables.length == 0) {
+			return new Future[0];
 		} else {
-			Future[] futures = start(callables);
-			joinAll(futures);
+			int nOthers = callables.length - 1;
+			Callable[] others = new Callable[nOthers];
+			System.arraycopy(callables, 0, others, 0, nOthers);
+			Future[] started = start(others);
+			JoinableFutureTask lastTask = new JoinableFutureTask(callables[nOthers]);
+			lastTask.run();				// in the current thread; an exception is caught by the FutureTask
+			Future[] futures = new Future[callables.length];
+			System.arraycopy(started, 0, futures, 0, nOthers);
+			futures[nOthers] = lastTask;
+			joinAll(futures);			// reports exceptions (also of the last task)
 			return futures;
 		}
 	}
@@ -112,8 +125,11 @@ public class ThreadUtil {
 	 */
 	public static Future[] start(Callable[] callables) {
 		Future[] futures = new Future[callables.length];
-		for (int i=0; i<callables.length; i++)
-			futures[i] = threadPoolExecutor.submit(callables[i]);
+		for (int i=0; i<callables.length; i++) {
+			JoinableFutureTask task = new JoinableFutureTask(callables[i]);
+			threadPoolExecutor.execute(task);
+			futures[i] = task;
+		}
 		return futures;
 	}
 
@@ -141,9 +157,58 @@ public class ThreadUtil {
 				ij.IJ.log("Error in thread called by "+Thread.currentThread().getName()+":\n"+eOther);
 			}
 		}
+		// After cancel(true), get() does not wait until the callables have finished; wait now.
+		// (Also when not interrupted: a callable may have been cancelled by another thread.)
+		for (int i=0; i<futures.length; i++)
+			if (futures[i] instanceof JoinableFutureTask && ((JoinableFutureTask)futures[i]).awaitFinished())
+				interrupted = true;
 		if (interrupted) {
 			Thread.currentThread().interrupt();
 			threadPoolExecutor.purge();
+		}
+	}
+
+	/** A FutureTask that can wait until its Callable has really finished.
+	 *  After cancel(true), the get() method of a FutureTask returns at once (with a
+	 *  CancellationException), while the call() method may still be running in its thread.
+	 *  Then, e.g. with preview of an ExtendedPlugInFilter, a callable of the previous
+	 *  (cancelled) calculation could overwrite the result of the next one. */
+	private static class JoinableFutureTask extends FutureTask {
+		private final CountDownLatch finished = new CountDownLatch(1);
+		private volatile boolean started;
+
+		JoinableFutureTask(Callable callable) {
+			super(callable);
+		}
+
+		public void run() {
+			started = true;
+			try {
+				super.run();       // does nothing if cancelled before
+			} finally {
+				finished.countDown();
+			}
+		}
+
+		public boolean cancel(boolean mayInterruptIfRunning) {
+			boolean cancelled = super.cancel(mayInterruptIfRunning);
+			if (!started)
+				finished.countDown();  // if run() starts nevertheless, it does nothing
+			return cancelled;
+		}
+
+		/** Waits until the callable has finished or will never run. Not interruptible;
+		 *  returns true if the current thread was interrupted while waiting. */
+		boolean awaitFinished() {
+			boolean interrupted = false;
+			while (true) {
+				try {
+					finished.await();
+					return interrupted;
+				} catch (InterruptedException e) {
+					interrupted = true;
+				}
+			}
 		}
 	}
 }

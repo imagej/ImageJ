@@ -1,6 +1,7 @@
 package ij.gui;
 import ij.*;
 import ij.measure.Calibration;
+import ij.macro.Interpreter;
 import ij.plugin.frame.SyncWindows;
 import java.awt.*;
 import java.awt.image.*;
@@ -20,10 +21,16 @@ public class StackWindow extends ImageWindow implements Runnable, AdjustmentList
 	int c=1, z=1, t=1;
 
 
+	/** Creates a window with the stack sliders for the image and DISPLAYS it
+	 *  (except in batch mode), see ImageWindow(ImagePlus). In macros, also waits
+	 *  until the window is activated. */
 	public StackWindow(ImagePlus imp) {
 		this(imp, null);
 	}
 
+	/** Creates a window with the stack sliders for the image, with the given canvas
+	 *  (a new canvas if null), and DISPLAYS it, see ImageWindow(ImagePlus, ImageCanvas).
+	 *  In macros, also waits until the window is activated. */
 	public StackWindow(ImagePlus imp, ImageCanvas ic) {
 		super(imp, ic);
 		addScrollbars(imp);
@@ -34,10 +41,13 @@ public class StackWindow extends ImageWindow implements Runnable, AdjustmentList
 		ic = imp.getCanvas();
 		if (ic!=null)
 			ic.setMaxBounds();
-		if (IJ.isMacro() && !isVisible()) //'super' may have called show()
-			imp.setDeactivated(); //prepare for waitTillActivated (imp may have been activated before)
-		show();
-		if (IJ.isMacro())
+		// ImageWindow does not show a StackWindow; it is complete now.
+		// NB: Fiji's ij1-patcher expects a show() call in this constructor (and modifies it).
+		if (EventQueue.isDispatchThread() && !isVisible() && !Interpreter.isBatchMode() && !IJ.isMacro())
+			show();
+		else
+			showIfNotVisible();
+		if (IJ.isMacro() && isVisible())
 			imp.waitTillActivated();
 		int previousSlice = imp.getCurrentSlice();
 		if (previousSlice>1 && previousSlice<=imp.getStackSize())
@@ -113,9 +123,10 @@ public class StackWindow extends ImageWindow implements Runnable, AdjustmentList
 			win.setSliderHeight(sliderHeight);
 	}
 
-	/** Enables or disables the sliders. Used when locking/unlocking an image. */
-	public synchronized void setSlidersEnabled(final boolean b) {
-		EventQueue.invokeLater(new Runnable() {
+	/** Enables or disables the sliders. Used when locking/unlocking an image.
+	 *  Done on the Event Dispatch Thread (EDT; the EventQueue thread), in the sequence of the calls. */
+	public void setSlidersEnabled(final boolean b) {
+		Enqueuer.runLater(new Runnable() {
 			public void run() {
 				if (sliceSelector != null)	   sliceSelector.setEnabled(b);
 				if (cSelector != null)		   cSelector.setEnabled(b);
@@ -142,8 +153,23 @@ public class StackWindow extends ImageWindow implements Runnable, AdjustmentList
 			slice = (t-1)*nChannels*nSlices + (z-1)*nChannels + c;
 			notify();
 		}
-		if (!running)
+		if (!running && !imp.isLocked())
 			syncWindows(e.getSource());
+	}
+
+	/** Sets the sliders to the current position of the image, e.g. after a
+	 *  slider was moved but the image is locked. The sliders are updated on
+	 *  the Event Dispatch Thread (EDT; the EventQueue thread), possibly later. */
+	private void resetSliders() {
+		if (hyperStack) {
+			c = imp.getChannel();
+			z = imp.getSlice();
+			t = imp.getFrame();
+		} else
+			z = imp.getCurrentSlice();
+		if (cSelector!=null) Enqueuer.setValue(cSelector, c);
+		if (zSelector!=null) Enqueuer.setValue(zSelector, z);
+		if (tSelector!=null) Enqueuer.setValue(tSelector, t);
 	}
 
 	private void syncWindows(Object source) {
@@ -214,7 +240,7 @@ public class StackWindow extends ImageWindow implements Runnable, AdjustmentList
 		return true;
 	}
 
-	/** Displays the specified slice and updates the stack scrollbar. */
+	/** Displays the specified slice and updates the stack scrollbar (via the EDT, possibly later). */
 	public void showSlice(int index) {
 		if (imp!=null && index>=1 && index<=imp.getStackSize()) {
 			setSlice(imp,index);
@@ -222,18 +248,20 @@ public class StackWindow extends ImageWindow implements Runnable, AdjustmentList
 		}
 	}
 
-	/** Updates the stack scrollbar. */
+	/** Updates the stack scrollbar. May be called from any thread; the scrollbar is
+	 *  updated on the Event Dispatch Thread (EDT; the EventQueue thread). */
 	public void updateSliceSelector() {
 		if (hyperStack || zSelector==null || imp==null)
 			return;
-		int stackSize = imp.getStackSize();
-		int max = zSelector.getMaximum();
-		if (max!=(stackSize+1))
-			zSelector.setMaximum(stackSize+1);
-		EventQueue.invokeLater(new Runnable() {
+		Enqueuer.runLater(new Runnable() {
 			public void run() {
-				if (imp!=null && zSelector!=null)
-					zSelector.setValue(imp.getCurrentSlice());
+				ScrollbarWithLabel zSelector = StackWindow.this.zSelector;  // may change (updateImage)
+				if (imp==null || zSelector==null)
+					return;
+				int stackSize = imp.getStackSize();
+				if (zSelector.getMaximum()!=stackSize+1)
+					zSelector.setMaximum(stackSize+1);
+				zSelector.setValue(imp.getCurrentSlice());
 			}
 		});
 	}
@@ -249,8 +277,14 @@ public class StackWindow extends ImageWindow implements Runnable, AdjustmentList
 				int s = slice;
 				slice = 0;
 				if (s!=imp.getCurrentSlice()) {
-					imp.updatePosition(c, z, t);
-					setSlice(imp,s);
+					if (imp.isLocked()) {     // e.g. by a filter: no slice change, sliders back to the image position
+						IJ.beep();
+						IJ.showStatus("Image is locked");
+						resetSliders();
+					} else {
+						imp.updatePosition(c, z, t);
+						imp.setSlice(s);
+					}
 				}
 			}
 		}
@@ -291,20 +325,22 @@ public class StackWindow extends ImageWindow implements Runnable, AdjustmentList
 		return hyperStack && getNScrollbars()>0;
 	}
 
+	/** Sets the hyperstack position; the sliders are updated via the
+	 *  Event Dispatch Thread (EDT; the EventQueue thread), possibly later. */
 	public void setPosition(int channel, int slice, int frame) {
 		if (cSelector!=null && channel!=c) {
 			c = channel;
-			cSelector.setValue(channel);
+			Enqueuer.setValue(cSelector, channel);
 			SyncWindows.setC(this, channel);
 		}
 		if (zSelector!=null && slice!=z) {
 			z = slice;
-			zSelector.setValue(slice);
+			Enqueuer.setValue(zSelector, slice);
 			SyncWindows.setZ(this, slice);
 		}
 		if (tSelector!=null && frame!=t) {
 			t = frame;
-			tSelector.setValue(frame);
+			Enqueuer.setValue(tSelector, frame);
 			SyncWindows.setT(this, frame);
 		}
 		this.slice = (t-1)*nChannels*nSlices + (z-1)*nChannels + c;
@@ -373,6 +409,11 @@ public class StackWindow extends ImageWindow implements Runnable, AdjustmentList
 			tSelector.removeAdjustmentListener(this);
 			tSelector = null;
 		}
+	}
+
+	/** This class adds components and calls showIfNotVisible() when complete */
+	protected boolean shownBySubclass() {
+		return true;
 	}
 
 }

@@ -336,7 +336,11 @@ public class ContrastAdjuster extends PlugInDialog implements Runnable,
 			ImagePlus imp = WindowManager.getCurrentImage();
 			if (imp!=null) {
 				if (imp.isComposite()) {
-					if (index+1<=imp.getNChannels())
+					if (imp.isLockedByAnotherThread()) { // e.g. by a filter: no channel change
+						IJ.beep();
+						IJ.showStatus("Image is locked");
+						updateBalanceChoice(imp); // choice back to the current channel
+					} else if (index+1<=imp.getNChannels())
 						imp.setPosition(index+1, imp.getSlice(), imp.getFrame());
 					else {
 						choice.select(channelLabels.length-1);
@@ -396,8 +400,8 @@ public class ContrastAdjuster extends PlugInDialog implements Runnable,
 			defaultMin = 0;
 			defaultMax = 255;
 		}
-		if (!isRGB(imp))                                // RGB: pixels are already as displayed, do not modify them
-			setMinAndMax(imp, min2, max2);
+		if (!isRGB(imp) && imp.getDisplayRangeMin()==min2 && imp.getDisplayRangeMax()==max2) // RGB: pixels are already as displayed, do not modify them
+			setMinAndMax(imp, min2, max2);              // (not if another thread, e.g. a macro, has set a new range meanwhile)
 		if (imp.getProcessor()==null) return;           // image asynchronously closed
 		min = newRGBImage ? min2 : imp.getDisplayRangeMin();
 		max = newRGBImage ? max2 : imp.getDisplayRangeMax();
@@ -420,30 +424,10 @@ public class ContrastAdjuster extends PlugInDialog implements Runnable,
 		} else
 			updateScrollBars(null, false);
 		if (balance) {
-			if (imp.isComposite()) {
-				int channel = imp.getChannel();
-				if (channel<=4) {
-					choice.removeAll();
-					addBalanceChoices();
-					choice.select(channel-1);
-					channels = channelConstants[channel-1];
-				}
-				if (!choice.getItem(0).equals("Channel 1")) { // if the choice is wrong
-					choice.removeAll();
-					addBalanceChoices();
-				}
-			} else if ((imp.getType() == ImagePlus.GRAY8) || (imp.getType() == ImagePlus.GRAY16) || (imp.getType() == ImagePlus.GRAY32)) { // grey image
-				if (!choice.getItem(0).equals("LUT level")) { // if the choice is wrong
-					choice.removeAll();
-					addBalanceChoices();
-				}
-			} else { // RGB, not composite
-				if (!choice.getItem(0).equals("Red")) {       // if the choice is wrong
-					choice.removeAll();
-					addBalanceChoices();
-				}
-				channels = channelConstants[choice.getSelectedIndex()]; // may be wrong after a composite image
-			}
+			final ImagePlus imp2 = imp;
+			Enqueuer.runAndWait(new Runnable() {public void run() {  // reads the choice after modifying it
+				updateBalanceChoice(imp2);
+			}});
 		}
 		if (isRGB(imp))
 			rememberRGBPixels(ip);          //pixels may have changed in setMinAndMax
@@ -483,6 +467,35 @@ public class ContrastAdjuster extends PlugInDialog implements Runnable,
 			imp.setDisplayRange(min, max);
 	}
 
+	/** For color balance: Updates the channel choice for the image type and sets 'channels'.
+	 *  Must be called on the Event Dispatch Thread (EDT). */
+	private void updateBalanceChoice(ImagePlus imp) {
+		if (imp.isComposite()) {
+			int channel = imp.getChannel();
+			if (channel<=4) {
+				choice.removeAll();
+				addBalanceChoices();
+				choice.select(channel-1);
+				channels = channelConstants[channel-1];
+			}
+			if (!choice.getItem(0).equals("Channel 1")) { // if the choice is wrong
+				choice.removeAll();
+				addBalanceChoices();
+			}
+		} else if ((imp.getType() == ImagePlus.GRAY8) || (imp.getType() == ImagePlus.GRAY16) || (imp.getType() == ImagePlus.GRAY32)) { // grey image
+			if (!choice.getItem(0).equals("LUT level")) { // if the choice is wrong
+				choice.removeAll();
+				addBalanceChoices();
+			}
+		} else { // RGB, not composite
+			if (!choice.getItem(0).equals("Red")) {       // if the choice is wrong
+				choice.removeAll();
+				addBalanceChoices();
+			}
+			channels = channelConstants[choice.getSelectedIndex()]; // may be wrong after a composite image
+		}
+	}
+
 	void updatePlot() {
 		plot.min = min;
 		plot.max = max;
@@ -514,20 +527,32 @@ public class ContrastAdjuster extends PlugInDialog implements Runnable,
 			if (amin>9999999.0*s||amax>9999999.0*s) digits = -2;
 			if ((amin>0&&amin<0.001)||(amax>0&&amax<0.001)) digits = -2;
 		}
+		final String text1, text2;   // window&level or min&max
 		if (windowLevel) {
 			double window = max-min;
 			double level = min+(window)/2.0;
-			windowLabel.setText(ResultsTable.d2s(window, digits));
-			levelLabel.setText(ResultsTable.d2s(level, digits));
+			text1 = ResultsTable.d2s(window, digits);
+			text2 = ResultsTable.d2s(level, digits);
 		} else {
 			String minString = IJ.d2s(min, min==0.0?0:digits) + blankLabel8;
-			minLabel.setText(minString.substring(0,blankLabel8.length()));
+			text1 = minString.substring(0,blankLabel8.length());
 			String maxString = blankLabel8 + IJ.d2s(max, digits);
-			maxString = maxString.substring(maxString.length()-blankLabel8.length(), maxString.length());
-			maxLabel.setText(maxString);
+			text2 = maxString.substring(maxString.length()-blankLabel8.length(), maxString.length());
 		}
+		Enqueuer.runLater(new Runnable() {public void run() {
+			if (windowLevel) {
+				windowLabel.setText(text1);
+				levelLabel.setText(text2);
+			} else {
+				minLabel.setText(text1);
+				maxLabel.setText(text2);
+			}
+		}});
 	}
 
+	/** Sets the scrollbars (except 'sb', the one that the user has moved) according to
+	 *  the current min&max. The values are computed now, the scrollbars are set on the
+	 *  Event Dispatch Thread (EDT), possibly later. */
 	void updateScrollBars(Scrollbar sb, boolean newRange) {
 		if (sb==null || sb!=contrastSlider) {
 			double mid = sliderRange/2;
@@ -535,34 +560,28 @@ public class ContrastAdjuster extends PlugInDialog implements Runnable,
 			if (c>mid)
 				c = sliderRange - ((max-min)/(defaultMax-defaultMin))*mid;
 			contrast = (int)c;
-			if (contrastSlider!=null) {
-				if (newRange)
-					contrastSlider.setValues(contrast, 1, 0,  sliderRange);
-				else
-					contrastSlider.setValue(contrast);
-			}
+			setScrollbar(contrastSlider, contrast, newRange);
 		}
 		if (sb==null || sb!=brightnessSlider) {
 			double level = min + (max-min)/2.0;
 			double normalizedLevel = 1.0 - (level - defaultMin)/(defaultMax-defaultMin);
 			brightness = (int)(normalizedLevel*sliderRange);
-			if (newRange)
-				brightnessSlider.setValues(brightness, 1, 0,  sliderRange);
-			else
-				brightnessSlider.setValue(brightness);
+			setScrollbar(brightnessSlider, brightness, newRange);
 		}
-		if (minSlider!=null && (sb==null || sb!=minSlider)) {
-			if (newRange)
-				minSlider.setValues(scaleDown(min), 1, 0,  sliderRange);
-			else
-				minSlider.setValue(scaleDown(min));
-		}
-		if (maxSlider!=null && (sb==null || sb!=maxSlider)) {
-			if (newRange)
-				maxSlider.setValues(scaleDown(max), 1, 0,  sliderRange);
-			else
-				maxSlider.setValue(scaleDown(max));
-		}
+		if (sb==null || sb!=minSlider)
+			setScrollbar(minSlider, scaleDown(min), newRange);
+		if (sb==null || sb!=maxSlider)
+			setScrollbar(maxSlider, scaleDown(max), newRange);
+	}
+
+	/** Sets the value of a scrollbar (and for newRange, also the range 0-sliderRange)
+	 *  on the Event Dispatch Thread (EDT). Does nothing if the scrollbar is null. */
+	private void setScrollbar(Scrollbar sb, int value, boolean newRange) {
+		if (sb==null) return;
+		if (newRange)
+			Enqueuer.setValues(sb, value, 1, 0, sliderRange);
+		else
+			Enqueuer.setValue(sb, value);
 	}
 
 	/** Converts image pixel value to slider value */
@@ -721,51 +740,46 @@ public class ContrastAdjuster extends PlugInDialog implements Runnable,
 	}
 
 	/** Returns a new ImageProcessor that uses the same pixels array as the given one,
-	 *  but has its own roi and mask. Other threads that use the image's processor
-	 *  (e.g. via ImagePlus.getProcessor, which sets its roi) then cannot interfere.
+	 *  with its own roi and mask: the given roi if it is an area roi, otherwise the whole image.
+	 *  Other threads that use the image's processor (e.g. via ImagePlus.getProcessor,
+	 *  which sets its roi) then cannot interfere, and its roi is not modified.
 	 *  May return null if the image was asynchronously closed */
-	static ImageProcessor getPixelsProcessor(ImageProcessor ip) {
-		int w = ip.getWidth(), h = ip.getHeight();
-		Object pixels = ip.getPixels();
-		if (pixels instanceof byte[])
-			return new ByteProcessor(w, h, (byte[])pixels, ip.getColorModel());
-		else if (pixels instanceof short[])
-			return new ShortProcessor(w, h, (short[])pixels, ip.getColorModel());
-		else if (pixels instanceof float[])
-			return new FloatProcessor(w, h, (float[])pixels, ip.getColorModel());
-		else if (pixels instanceof int[])
-			return new ColorProcessor(w, h, (int[])pixels);
-		else
-			return null;  // pixels = null, image asynchronously closed
+	static ImageProcessor getProcessorWithRoi(ImageProcessor ip, Roi roi) {
+		// In contrast to ip.duplicate(), clone() is a shallow copy, pixels, snapshot arrays and all
+		// other objects (LUT, cached java.awt.Image...) are not copied but shared with 'ip'.
+		ImageProcessor ip2 = (ImageProcessor)ip.clone();
+		if (ip2.getPixels() == null) return null;  // image asynchronously closed
+		if (roi!=null && !roi.isArea()) //only use area rois (also no single-point rois in agreement with rawStatistics in ImageJ 1.54u)
+			roi = null;
+		ip2.setRoi(roi);
+		ip2.setHistogramSize(256);      //use standard histogram size (may be nonstandard on original ip)
+		ip2.setHistogramRange(0, 0);    //use default histogram range
+		return ip2;
 	}
 
-	/** Raw (uncalibrated) statistics of the area roi (whole image if roi is null or not an area).
-	 *  'ip2' must not be the image's processor (see getPixelsProcessor), its roi and histogram range
-	 *  are modified by this method.
-	 *  hMin, hMax: histogram range; 0, 0 for min-max of the pixel values */
-	static ImageStatistics getRawStatistics(ImageProcessor ip2, Roi roi, double hMin, double hMax) {
-		if (roi!=null && roi.isArea())  //not for single-Point rois, in agreement with rawStatistics in ImageJ 1.54u
-			ip2.setRoi(roi);
+	/** Raw (uncalibrated) statistics of the image, or of its area roi if 'useRoi' is true.
+	 *  Does not modify the roi or mask of the image's processor (thread-safe, see getProcessorWithRoi).
+	 *  May return null if the image was asynchronously closed */
+	static ImageStatistics getRawStatistics(ImagePlus imp, boolean useRoi) {
+		return getRawStatistics(imp, useRoi, 0, 0);
+	}
+
+	/** As getRawStatistics(imp, useRoi), with the histogram range hMin-hMax;
+	 *  0, 0 for min-max of the pixel values */
+	static ImageStatistics getRawStatistics(ImagePlus imp, boolean useRoi, double hMin, double hMax) {
+		ImageProcessor ip = imp.getProcessor();
+		if (ip == null) return null;
+		ImageProcessor ip2 = getProcessorWithRoi(ip, useRoi ? imp.getRoi() : null);
+		if (ip2 == null) return null;
 		ip2.setHistogramRange(hMin, hMax);
 		return ImageStatistics.getStatistics(ip2,
 			ImageStatistics.AREA+ImageStatistics.MEAN+ImageStatistics.MODE+ImageStatistics.MIN_MAX, null);
 	}
 
-	/** Raw (uncalibrated) statistics of the image, or of its area roi if 'useRoi' is true.
-	 *  Does not modify the roi or mask of the image's processor (thread-safe, see getPixelsProcessor).
-	 *  May return null if the image was asynchronously closed */
-	static ImageStatistics getRawStatistics(ImagePlus imp, boolean useRoi) {
-		ImageProcessor ip = imp.getProcessor();
-		if (ip == null) return null;
-		ImageProcessor ip2 = getPixelsProcessor(ip);
-		if (ip2 == null) return null;
-		return getRawStatistics(ip2, useRoi ? imp.getRoi() : null, 0, 0);
-	}
-
 	/** Statistics of an RGB image, or of its area roi if 'useRoi' is true, with the histogram
 	 *  being the sum of the histograms of the channels selected by 'channels' (4=red, 2=green, 1=blue).
 	 *  Only histogram, longPixelCount, pixelCount, maxCount, mode, min, max and the histogram range are set.
-	 *  Does not modify the roi or mask of the image's processor (thread-safe, see getPixelsProcessor).
+	 *  Does not modify the roi or mask of the image's processor (thread-safe, see getProcessorWithRoi).
 	 *  May return null if the image was asynchronously closed */
 	static ImageStatistics getRGBStatistics(ImagePlus imp, int channels, boolean useRoi) {
 		ImageProcessor ip = imp.getProcessor();
@@ -777,9 +791,8 @@ public class ContrastAdjuster extends PlugInDialog implements Runnable,
 		byte[] maskPixels = null;
 		Roi roi = useRoi  ? imp.getRoi() : null;
 		if (roi != null && roi.isArea()) {
-			ImageProcessor ip2 = getPixelsProcessor(ip);
+			ImageProcessor ip2 = getProcessorWithRoi(ip, roi);
 			if (ip2 == null) return null;       // image asynchronously closed
-			ip2.setRoi(roi);
 			r = ip2.getRoi();
 			maskPixels = ip2.getMaskArray();
 		}
@@ -839,17 +852,21 @@ public class ContrastAdjuster extends PlugInDialog implements Runnable,
 			ImageProcessor ip = imp.getProcessor();
 			if (ip == null) return;  //image asynchronously closed
 			if (range!=0 && ip.getMax()==(1<<range)-1 && !(imp.getCalibration().isSigned16Bit())) {//(1<<range) is 2^range
-				ImageProcessor ip2 = getPixelsProcessor(ip);
-				if (ip2 == null) return;
-				stats = getRawStatistics(ip2, imp.getRoi(), 0, Math.pow(2,range)-1);
+				stats = getRawStatistics(imp, true, 0, Math.pow(2,range)-1);
 			} else
 				stats = getRawStatistics(imp, true);   // raw values, like defaultMin, defaultMax
 		}
 		if (stats == null) return;
 		int bitDepth = imp.getBitDepth();
 		boolean isRawHistogram = bitDepth==16 || bitDepth==32;
-		double histStart = isRawHistogram ? stats.histMin : 0.0;   // 8-bit & RGB: one bin per value 0-255
-		double histBinSize = isRawHistogram ? stats.binSize : 1.0;
+		double histBinSize = isRawHistogram ? stats.binSize : 1.0;  // 8-bit & RGB: one bin per value 0-255
+		double histStart = 0.0;                         // value at the center of bin 0, see ContrastPlot
+		if (isRawHistogram) {                           // 16-bit, 32-bit: a bin is a value range
+			double centerOffset = bitDepth==16 ?
+					Math.max(histBinSize-1.0, 0.0)/2.0 :    // integers v ... v+binSize-1 (or one integer)
+					histBinSize/2.0;                        // float: v ... v+binSize
+			histStart = stats.histMin + centerOffset;
+		}
 		// Default histogram color for images without LUT is now defined in the setHistogram method
 		plot.setHistogram(imp, stats, isLogHist, histStart, histBinSize, isRGB);
 	}
@@ -962,13 +979,9 @@ public class ContrastAdjuster extends PlugInDialog implements Runnable,
 	private void applyTable(ImagePlus imp, ImageProcessor ip, int[] table) {
 		if (ip == null || ip.getPixels() == null) return;  //image asynchronously closed
 		ip.snapshot();                          // for Undo
-		ImageProcessor ip2 = getPixelsProcessor(ip);
+		ImageProcessor ip2 = getProcessorWithRoi(ip, imp.getRoi());  // shares pixels and the snapshot just taken
 		if (ip2 == null) return;
-		ip2.setSnapshotPixels(ip.getSnapshotPixels());
-		Roi roi = imp.getRoi();
-		if (roi!=null && roi.isArea())
-			ip2.setRoi(roi);
-		ip2.applyTable(table);
+		ip2.applyTable(table);                  // also modifies the pixels array of ip!
 		ip2.reset(ip2.getMask());               // restore pixels outside a non-rectangular roi
 		Undo.setup(Undo.FILTER, imp);
 	}
@@ -1152,7 +1165,10 @@ public class ContrastAdjuster extends PlugInDialog implements Runnable,
 			setMinAndMax(imp, min, max);
 			updateScrollBars(null, false);
 			if (isRGB(imp)) restoreOutsideMask(imp, ip);
-			if (allChannels) {
+			if (allChannels && imp.isLockedByAnotherThread()) { // e.g. by a filter: no channel change
+				IJ.beep();
+				IJ.showStatus("Image is locked, only the current channel was set");
+			} else if (allChannels) {
 				int channel = imp.getChannel();
 				for (int c=1; c<=channels; c++) {
 					imp.setPositionWithoutUpdate(c, imp.getSlice(), imp.getFrame());
@@ -1214,7 +1230,8 @@ public class ContrastAdjuster extends PlugInDialog implements Runnable,
 				if (img2==null) continue;
 				int nChannels2 = img2.getNChannels();
 				if (img2.isComposite() && img2.getBitDepth()==depth && img2.getID()!=id
-				&& img2.getNChannels()==nChannels && img2.getWindow()!=null) {
+				&& img2.getNChannels()==nChannels && img2.getWindow()!=null
+				&& !img2.isLockedByAnotherThread()) {   // channel changes not allowed for locked images
 					int channel = img2.getChannel();
 					for (int c=1; c<=nChannels; c++) {
 						LUT  lut = ((CompositeImage)img).getChannelLut(c);
@@ -1470,7 +1487,11 @@ public class ContrastAdjuster extends PlugInDialog implements Runnable,
 	 *  Called by ImagePlus.setSlice() and others */
 	public static void update() {
 		ContrastAdjuster ca = instance;     // local copy: 'instance' may become null in another thread
-		if (ca!=null)
+		if (ca==null) return;
+		ImagePlus imp = WindowManager.getCurrentImage();
+		ImageWindow win = imp==null ? null : imp.getWindow();
+		if (win instanceof StackWindow && ((StackWindow)win).getAnimate())
+			return;                         // no setup (histogram) for each frame of a stack animation
 		ca.requestSetup();
 	}
 
@@ -1485,7 +1506,7 @@ class ContrastPlot extends Canvas {
 	double min = 0;
 	double max = 255;
 	int[] histogram;
-	double histStart, histBinSize;  // value of the start of histogram bin 0, bin width (raw)
+	double histStart, histBinSize;  // value at the center of histogram bin 0, bin width (raw)
 	int hmax;
 	boolean isRGB;
 	Image os;                       // histogram image
@@ -1585,7 +1606,7 @@ class ContrastPlot extends Canvas {
 		int x1, y1, x2, y2;
 		double slope = max>min ? height/(max-min) : 0.0;
 		if (isRGB) {                    // in RGB mode, histogram changes, not the transfer curve
-			x1 = 0;                     // show a diagonal transfer curve, 'max' tick mark hideden by frame (not needed)
+			x1 = 0;                     // show a diagonal transfer curve, no 'max' tick mark (not needed)
 			y1 = height;
 			x2 = width;
 			y2 = 0;
@@ -1616,7 +1637,7 @@ class ContrastPlot extends Canvas {
 				int[] columnCount = new int[width+1];   	// highest count of the bins in this column
 				int[] columnBin = new int[width+1];     	// bin with this count (for the color)
 				for (int i=0; i<256; i++) {
-					double v = histStart + i*histBinSize;   // value at the start of the bin
+					double v = histStart + i*histBinSize;   // value at the center of the bin
 					if (!(v>=defaultMin && v<=defaultMax))
 						continue;                         	// not on the x axis of the plot
 					int x = xPosition(v);
@@ -1645,7 +1666,8 @@ class ContrastPlot extends Canvas {
 		}
 		g.setColor(Color.black);
 		g.drawLine(x1, y1, x2, y2);
-		g.drawLine(x2, height-5, x2, height);
+		if (!isRGB && max>=defaultMin && max<=defaultMax)
+			g.drawLine(x2, height-5, x2, height);   // tick mark for 'max', only if inside the plot range
 		g.drawRect(0, 0, width, height);
 	}
 

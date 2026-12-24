@@ -71,7 +71,7 @@ public class Orthogonal_Views implements PlugIn, MouseListener, MouseMotionListe
 				if (IJ.isMacro()) IJ.wait(1000);
 			} else {
 				ImageWindow win = instance.imp!=null?instance.imp.getWindow():null;
-				if (win!=null) win.toFront();
+				if (win!=null) WindowManager.toFront(win);
 				return;
 			}
 		}
@@ -210,7 +210,17 @@ public class Orthogonal_Views implements PlugIn, MouseListener, MouseMotionListe
 		xz_image.setIJMenuBar(false);
 	}
 
-	private void updateMagnification(int x, int y) {
+	/** Zooms the XZ and YZ views like the XY view. Zooming modifies the canvas size and window
+	 *  layout, thus it is done on the Event Dispatch Thread (EDT; the EventQueue thread), possibly later. */
+	private void updateMagnification(final int x, final int y) {
+		Enqueuer.runLater(new Runnable() {public void run() {
+			updateMagnification2(x, y);
+		}});
+	}
+
+	private void updateMagnification2(int x, int y) {
+		ImageWindow win = this.win;
+		if (win==null || xz_image==null || yz_image==null) return;
         double magnification= win.getCanvas().getMagnification();
         int z = imp.getSlice()-1;
         ImageWindow xz_win = xz_image.getWindow();
@@ -287,7 +297,12 @@ public class Orthogonal_Views implements PlugIn, MouseListener, MouseMotionListe
 		}
 		
 		calibrate();
+		ImageWindow xyWin = imp.getWindow();
 		if (yz_image.getWindow()==null) {
+			// Create the window at its final location: a window manager may ignore moving a
+			// window that is just being shown (then arrangeWindows would have no effect).
+			if (xyWin!=null)
+				ImageWindow.setNextLocation(xyWin.getX()+xyWin.getWidth(), xyWin.getY());
 			yz_image.show();
 			ImageCanvas ic = yz_image.getCanvas();
 			ic.addKeyListener(this);
@@ -300,6 +315,8 @@ public class Orthogonal_Views implements PlugIn, MouseListener, MouseMotionListe
 			ic.setCustomRoi(true);
 		}
 		if (xz_image.getWindow()==null) {
+			if (xyWin!=null)
+				ImageWindow.setNextLocation(xyWin.getX(), xyWin.getY()+xyWin.getHeight());
 			xz_image.show();
 			ImageCanvas ic = xz_image.getCanvas();
 			ic.addKeyListener(this);
@@ -328,7 +345,7 @@ public class Orthogonal_Views implements PlugIn, MouseListener, MouseMotionListe
 				if (yzWin==null) IJ.wait(50);
 			}
 			if (yzWin!=null)
- 				yzWin.setLocation(xyX+xyWin.getWidth(), xyY);
+ 				Enqueuer.setLocation(yzWin, xyX+xyWin.getWidth(), xyY);
 			ImageWindow xzWin =null;
  			start = System.currentTimeMillis();
  			while (xzWin==null && (System.currentTimeMillis()-start)<=2500L) {
@@ -336,10 +353,10 @@ public class Orthogonal_Views implements PlugIn, MouseListener, MouseMotionListe
 				if (xzWin==null) IJ.wait(50);
 			}
 			if (xzWin!=null)
- 				xzWin.setLocation(xyX,xyY+xyWin.getHeight());
+ 				Enqueuer.setLocation(xzWin, xyX,xyY+xyWin.getHeight());
  			if (firstTime) {
- 				imp.getWindow().toFront();
- 				if (!sliceSet && imp.getSlice()==1) {
+ 				WindowManager.toFront(imp.getWindow());
+ 				if (!sliceSet && imp.getSlice()==1 && !imp.isLockedByAnotherThread()) {
 					if (hyperstack)
 						imp.setPosition(imp.getChannel(), imp.getNSlices()/2, imp.getFrame());
 					else
@@ -631,7 +648,10 @@ public class Orthogonal_Views implements PlugIn, MouseListener, MouseMotionListe
 		win.removeWindowListener(this);
 		win.removeMouseWheelListener(this);
 		win.removeFocusListener(this);
-		win.setResizable(true);
+		final ImageWindow xyWin = win;
+		Enqueuer.runLater(new Runnable() {public void run() {
+			xyWin.setResizable(true);
+		}});
 		instance = null;
 		previousID = imp.getID();
 		previousX = crossLoc.x;
@@ -657,6 +677,13 @@ public class Orthogonal_Views implements PlugIn, MouseListener, MouseMotionListe
 	public void mouseDragged(MouseEvent e) {
 		if (IJ.spaceBarDown())  // scrolling?
 			return;
+		if (!e.getSource().equals(canvas) && imp.isLockedByAnotherThread()) {
+			if (e.getID()==MouseEvent.MOUSE_PRESSED) { // xz or yz view would change the slice; not allowed
+				IJ.beep();
+				IJ.showStatus("Image is locked");
+			}
+			return;
+		}
 		if (e.getSource().equals(canvas)) {
 			crossLoc = canvas.getCursorLoc();
 		} else if (e.getSource().equals(xz_image.getCanvas())) {
@@ -746,8 +773,11 @@ public class Orthogonal_Views implements PlugIn, MouseListener, MouseMotionListe
 			}
 		}
 		ImageStack is = imageStack;
-		if (is==null)
+		if (is==null) {
+			if (hyperstack && imp.getCompositeMode()==IJ.COMPOSITE && imp.isLockedByAnotherThread())
+				return;          // getStack would have to change the position; try again at the next update
 			is = imageStack = getStack();
+		}
 		double arat=az/ax;
 		double brat=az/ay;
 		Point p=crossLoc;

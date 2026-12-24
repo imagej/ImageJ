@@ -6,7 +6,6 @@ import ij.plugin.ContrastEnhancer;
 import ij.util.ThreadUtil;
 import java.awt.*;
 import java.awt.event.*;
-import java.util.Arrays;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
@@ -45,18 +44,13 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 	int flags = DOES_ALL|SUPPORTS_MASKING|KEEP_PREVIEW;
 	private ImagePlus imp;
 	private int nPasses = 1;			// The number of passes (color channels * stack slices)
-	private PlugInFilterRunner pfr;
 	private int pass;
+	private int nStepsPerPass = 1;				// number of filtering steps per pass (2 for open, close, top-hat)
 	private boolean previewing = false;
 	// M u l t i t h r e a d i n g - r e l a t e d
 	private int numThreads = Prefs.getThreads();
-	// The current state of multithreaded processing is in class variables.
-	// Thus, stack parallelization must be done ONLY with one thread for the image
-	// (not using these class variables).
-	// Atomic objects are used to avoid caching (i.e., to ensure that always the current state of the variable is read).
-	private AtomicInteger highestYinCache = new AtomicInteger(Integer.MIN_VALUE);	// the highest line read into the cache so far
-	private AtomicInteger nThreadsWaiting = new AtomicInteger(0);			// number of threads waiting until they may read data
-	private AtomicBoolean copyingToCache  = new AtomicBoolean(false);		// whether a thread is currently copying data to the cache
+	// The state of multithreaded processing of an image is in local variables of doFiltering, passed to
+	// the threads; thus one RankFilters object may be used for several images simultaneously.
 
 	/** OPEN, CLOSE, TOPHAT need more than one run of the underlying filter */
 	private boolean isMultiStepFilter(int filterType) {
@@ -123,7 +117,6 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 			if (filterType!=OUTLIERS)
 				gd.addNumericField("Radius", radius, 1, 6, "pixels");
 			if (filterType==OUTLIERS) {
-				int digits = imp.getType()==ImagePlus.GRAY32 ? 2 : 0;				
 				gd.addSlider("Radius:", 0.5, 25, radius, 0.5);
 				double maxValue = lastThreshold*2;
 				ImageStatistics stats = imp.getRawStatistics();
@@ -156,7 +149,6 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 				}
 			}
 		}
-		this.pfr = pfr;
 		flags = IJ.setupDialog(imp, flags); //ask whether to process all slices of stack (if a stack)
 		if ((flags&DOES_STACKS)!=0) {
 			int size = imp.getWidth() * imp.getHeight();
@@ -247,9 +239,10 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 
 		boolean snapshotRequired = (filterType==TOP_HAT && !dontSubtract) ||
 			(isMultiStepFilter(filterType) && (roi.width!=ip.getWidth() || roi.height!=ip.getHeight()));
-		if (snapshotRequired && ip.getSnapshotPixels()==null)
-			ip.snapshot();
+		if (snapshotRequired)
+			ip.snapshot();		// (an existing snapshot may be outdated if called via the API)
 
+		nStepsPerPass = isMultiStepFilter(filterType) ? 2 : 1;	//for the progress bar
 		float minMaxOutliersSign = filterType==MIN || filterType==OPEN ? -1f : 1f; //open is minimum first
 		if (filterType == OUTLIERS)		//sign is -1 for high outliers: compare number with minimum
 			minMaxOutliersSign = (ip.isInvertedLut()==(whichOutliers==DARK_OUTLIERS)) ? -1f : 1f;
@@ -319,8 +312,6 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 	private void doFiltering(final ImageProcessor ip, final int[] lineRadii, final int filterType,
 			final float minMaxOutliersSign, final float threshold, final int colorChannel, final AtomicInteger nextY) {
 		Rectangle roi = ip.getRoi();
-		int width = ip.getWidth();
-		Object pixels = ip.getPixels();
 		int numThreads = Math.min(roi.height, this.numThreads);
 		if (numThreads==0)
 			return;
@@ -331,7 +322,10 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 		final int cacheHeight = kHeight + (numThreads>1 ? 2*numThreads : 0);
 		// 'cache' is the input buffer. Each line y in the image is mapped onto cache line y%cacheHeight
 		final float[] cache = new float[cacheWidth*cacheHeight];
-		highestYinCache.set(Math.max(roi.y-kHeight/2, 0) - 1); //this line+1 will be read into the cache first
+		// Atomic objects are used to ensure that always the current state of the variable is read.
+		final AtomicInteger highestYinCache = new AtomicInteger(Math.max(roi.y-kHeight/2, 0) - 1); //the highest line read into the cache so far
+		final AtomicInteger nThreadsWaiting = new AtomicInteger(0);		// number of threads waiting until they may read data
+		final AtomicBoolean copyingToCache  = new AtomicBoolean(false);	// whether a thread is currently copying data to the cache
 
 		final AtomicIntegerArray yForThread = new AtomicIntegerArray(numThreads);	//threads announce here which line they currently process
 		for (int i=0; i<numThreads; i++)
@@ -344,7 +338,7 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 				final public Void call() {
 					doFiltering(ip, lineRadii, cache, cacheWidth, cacheHeight,
 							filterType, minMaxOutliersSign, threshold, colorChannel,
-							yForThread, threadNumber, nextY);
+							yForThread, threadNumber, nextY, highestYinCache, nThreadsWaiting, copyingToCache);
 					return null;
 				}
 			};
@@ -353,7 +347,7 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 
 		doFiltering(ip, lineRadii, cache, cacheWidth, cacheHeight,
 				filterType, minMaxOutliersSign, threshold, colorChannel,
-				yForThread, /*threadNumber=*/0, nextY);
+				yForThread, /*threadNumber=*/0, nextY, highestYinCache, nThreadsWaiting, copyingToCache);
 		ThreadUtil.joinAll(futures);
 		showProgress(1.0, ip instanceof ColorProcessor);
 		pass++;
@@ -384,7 +378,8 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 	// operation than the median.
 	private void doFiltering(ImageProcessor ip, int[] lineRadii, float[] cache, int cacheWidth, int cacheHeight,
 			int filterType, float minMaxOutliersSign, float threshold, int colorChannel,
-			AtomicIntegerArray yForThread, int threadNumber, AtomicInteger nextY) {
+			AtomicIntegerArray yForThread, int threadNumber, AtomicInteger nextY,
+			AtomicInteger highestYinCache, AtomicInteger nThreadsWaiting, AtomicBoolean copyingToCache) {
 		if (nextY.get() < 0 || Thread.currentThread().isInterrupted()) return;
 		int width = ip.getWidth();
 		int height = ip.getHeight();
@@ -434,8 +429,8 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 				//If nThreadsWaiting gets incremented to 1 after the 'if' by another thread, there will be no notifyAll.
 				//This is not an issue since the the other thread rechecking for a slow thread (synchronized, ~30 lines below)
 				//will not see the current thread being slow any more, so that other thread will not wait.
-				synchronized(this) {
-					notifyAll();					// we may have blocked another thread
+				synchronized(yForThread) {
+					yForThread.notifyAll();					// we may have blocked another thread
 					//IJ.log("thread "+threadNumber+" @y="+y+" notifying");
 				}
 			if (threadFinished)
@@ -448,7 +443,7 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 					showProgress((y-roi.y)/(double)(roi.height), rgb);
 					if (Thread.currentThread().isInterrupted() || (imp!= null && IJ.escapePressed())) {
 						nextY.set(Integer.MIN_VALUE);
-						synchronized(this) {notifyAll();}
+						synchronized(yForThread) {yForThread.notifyAll();}
 						return;
 					}
 				}
@@ -463,18 +458,18 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 
 				if (y - slowestThreadY + kHeight > cacheHeight) {	// we would overwrite data needed by another thread
 					nThreadsWaiting.incrementAndGet();
-					synchronized(this) {
+					synchronized(yForThread) {	// (yForThread is the lock object for processing this image)
 						slowestThreadY = arrayMinNonNegative(yForThread); //recheck whether we have to wait
 						if (y - slowestThreadY + kHeight > cacheHeight) {
 							do {
 								//notifyAll();			// avoid deadlock: wake up others waiting
 								//IJ.log("Thread "+threadNumber+" waiting @y="+y+" slowest@y="+slowestThreadY);
 								try {
-									wait();
+									yForThread.wait();
 									if (nextY.get() < 0) return;
 								} catch (InterruptedException e) {
 									nextY.set(Integer.MIN_VALUE);
-									notifyAll();
+									yForThread.notifyAll();
 									Thread.currentThread().interrupt(); //keep interrupted status (PlugInFilterRunner needs it)
 									return;
 								}
@@ -536,9 +531,9 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 				if (fullCalculation) {
 					fullCalculation = smallKernel;	//for small kernel, always use the full area, not incremental algorithm
 					if (minOrMaxOrOutliers)
-						max = getAreaMax(cache, x, cachePointers, 0, -Float.MAX_VALUE, minMaxOutliersSign);
+						max = getAreaMax(cache, x, cachePointers, 0, cache[cacheLineP+x]*minMaxOutliersSign, minMaxOutliersSign); //start value: the pixel itself (in the kernel area)
 					if (minOrMax) {
-						values[valuesP] = max*minMaxOutliersSign;
+						values[valuesP] = max*minMaxOutliersSign;	//NaN if only NaN values
 						continue;
 					}
 					else if (sumFilter)
@@ -546,7 +541,7 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 				} else {
 					if (minOrMaxOrOutliers) {
 						float newPointsMax = getSideMax(cache, x, cachePointers, true, minMaxOutliersSign);
-						if (newPointsMax >= max) { //compare with previous maximum 'max'
+						if (newPointsMax >= max || Float.isNaN(max)) { //compare with previous maximum 'max' (NaN if only NaN so far)
 							max = newPointsMax;
 						} else {
 							float removedPointsMax = getSideMax(cache, x, cachePointers, false, minMaxOutliersSign);
@@ -574,7 +569,10 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 					}
 				} else if (filterType == MEDIAN) {
 					if (isFloat) {
-						median = Float.isNaN(values[valuesP]) ? Float.NaN : values[valuesP]; // a first guess
+						if (!Float.isNaN(values[valuesP]))
+							median = values[valuesP];	// a first guess; otherwise the previous result
+						else if (Float.isNaN(median))
+							median = 0;
 						median = getNaNAwareMedian(cache, x, cachePointers, medianBuf1, medianBuf2, kNPoints, median);
 					} else
 						median = getMedian(cache, x, cachePointers, medianBuf1, medianBuf2, kNPoints, median);
@@ -582,7 +580,9 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 				} else if (filterType == OUTLIERS) {
 					float v = cache[cacheLineP+x];
 					if (v*minMaxOutliersSign+threshold < max) {		//for low outliers: median can't be higher than max (minMaxOutliersSign is +1)
-						median = getMedian(cache, x, cachePointers, medianBuf1, medianBuf2, kNPoints, median);
+						median = isFloat ?			// float data may contain NaN
+								getNaNAwareMedian(cache, x, cachePointers, medianBuf1, medianBuf2, kNPoints, median) :
+								getMedian(cache, x, cachePointers, medianBuf1, medianBuf2, kNPoints, median);
 						if (v*minMaxOutliersSign+threshold < median*minMaxOutliersSign)
 							v = median;					//beyond threshold (below if minMaxOutliersSign=+1), replace outlier by median
 					}
@@ -666,8 +666,18 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 	/** Get max (or -min if sign=-1) within the kernel area.
 	 *	@param x between 0 and cacheWidth-1
 	 *	@param ignoreRight should be 0 for analyzing all data or 1 for leaving out the row at the right
-	 *	@param max should be -Float.MAX_VALUE or the smallest value the maximum can be */
+	 *	@param max should be NaN or the smallest value the maximum can be (e.g. the maximum of the row at the right)
+	 *	@return the maximum; NaN values are ignored, NaN if there are only NaN values (and max=NaN) */
 	private static float getAreaMax(float[] cache, int xCache0, int[] kernel, int ignoreRight, float max, float sign) {
+		if (Float.isNaN(max)) {						// start with the first non-NaN value (if any)
+			search:
+			for (int kk=0; kk<kernel.length; kk+=2)
+				for (int p=kernel[kk]+xCache0; p<=kernel[kk+1]+xCache0-ignoreRight; p++)
+					if (!Float.isNaN(cache[p])) {
+						max = cache[p]*sign;
+						break search;
+					}
+		}
 		for (int kk=0; kk<kernel.length; kk++) {	// y within the cache stripe (we have 2 kernel pointers per cache line)
 			for (int p=kernel[kk++]+xCache0; p<=kernel[kk]+xCache0-ignoreRight; p++) {
 				float v = cache[p]*sign;
@@ -678,11 +688,14 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 	}
 
 	/** Get max (or -min if sign=-1) at the right border inside or left border outside the kernel area.
-	 *	x between 0 and cacheWidth-1 */
+	 *	x between 0 and cacheWidth-1. NaN values are ignored; returns NaN if there are only NaN values */
 	private static float getSideMax(float[] cache, int xCache0, int[] kernel, boolean isRight, float sign) {
-		float max = -Float.MAX_VALUE;
+		float max = Float.NaN;
 		if (!isRight) xCache0--;
-		for (int kk= isRight ? 1 : 0; kk<kernel.length; kk+=2) {	// y within the cache stripe (we have 2 kernel pointers per cache line)
+		int kk = isRight ? 1 : 0;					// y within the cache stripe (we have 2 kernel pointers per cache line)
+		for (; kk<kernel.length && Float.isNaN(max); kk+=2)	// start with the first non-NaN value (if any)
+			max = cache[xCache0 + kernel[kk]]*sign;
+		for (; kk<kernel.length; kk+=2) {
 			float v = cache[xCache0 + kernel[kk]]*sign;
 			if (max < v) max = v;
 		}
@@ -756,6 +769,8 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 	 *	kernel-sized neighborhood */
 	private static float getNaNAwareMedian(float[] cache, int xCache0, int[] kernel,
 			float[] aboveBuf, float[]belowBuf, int kNPoints, float guess) {
+		if (Float.isNaN(guess))
+			guess = 0;							// a NaN guess would not work
 		int nAbove = 0, nBelow = 0;
 		for (int kk=0; kk<kernel.length; kk++) {
 			for (int p=kernel[kk++]+xCache0; p<=kernel[kk]+xCache0; p++) {
@@ -945,7 +960,7 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 
 	private void showProgress(double percent, boolean rgb) {
 		if (nPasses==0) return;
-		int nPasses2 = rgb?nPasses*3:nPasses;
+		int nPasses2 = (rgb ? nPasses*3 : nPasses)*nStepsPerPass;
 		percent = (double)pass/nPasses2 + percent/nPasses2;
 		IJ.showProgress(percent);
 	}

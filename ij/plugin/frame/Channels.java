@@ -162,9 +162,15 @@ public class Channels extends PlugInDialog implements PlugIn, ItemListener, Acti
 		choice.select(index);
 	}
 	
+	/** Updates the Channels window (if open) for the current image.
+	 *  May be called from any thread; the update is done on the
+	 *  Event Dispatch Thread (EDT), possibly later. */
 	public static void updateChannels() {
-		if (instance!=null)
-			instance.update();
+		final Channels channels = instance;
+		if (channels!=null)
+			Enqueuer.runLater(new Runnable() {public void run() {
+				channels.update();
+			}});
 	}
 	
 	void addPopupItem(String s) {
@@ -262,6 +268,11 @@ public class Channels extends PlugInDialog implements PlugIn, ItemListener, Acti
 							else
 								Recorder.record("Stack.setActiveChannels", str);
 						}
+					} else if (imp.isLockedByAnotherThread()) { // e.g. by a filter: no channel change
+						IJ.beep();
+						IJ.showStatus("Image is locked");
+						update();             // checkboxes back to the previous state
+						return;
 					} else {
 						imp.setPosition(i+1, imp.getSlice(), imp.getFrame());
 						if (IJ.recording()) {

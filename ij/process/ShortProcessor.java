@@ -129,12 +129,11 @@ public class ShortProcessor extends ImageProcessor {
 		int value;
 		int min2=(int)getMin(), max2=(int)getMax();
 		int maxValue = 255;
-		double scale = 256.0/(max2-min2);
+		double scale = 256.0/(max2-min2+1);
 		if (thresholding) {
 			maxValue = 254;
-			scale = 255.0/(max2-min2);
+			scale = 255.0/(max2-min2+1);
 		}
-		if (max2==min2) scale = 1.0;	//any non-NaN value would be ok, multiplied by 0
 		for (int i=0; i<size; i++) {
 			value = (pixels[i]&0xffff)-min2;
 			if (value<0) value = 0;
@@ -151,10 +150,12 @@ public class ShortProcessor extends ImageProcessor {
 	}
 
 	Image createBufferedImage() {
+		WritableRaster raster = this.raster;  // local copy: setPixels in another thread may set the field to null
 		if (raster==null) {
 			SampleModel sm = getIndexSampleModel();
 			DataBuffer db = new DataBufferByte(pixels8, width*height, 0);
 			raster = Raster.createWritableRaster(sm, db, null);
+			this.raster = raster;
 		}
 		if (image==null || cm!=cm2) {
 			if (cm==null) cm = getDefaultColorModel();

@@ -33,6 +33,8 @@ public class ImageWindow extends Frame implements FocusListener, WindowListener,
 	Rectangle maxBounds; // Size of this window after it is maximized
 	long setMaxBoundsTime;
 	private int sliderHeight;
+	private volatile boolean showRequested;        // show() is queued for the EDT, see showIfNotVisible and isVisible
+	private volatile long noCanvasResizeUntil;     // System.currentTimeMillis() when displaying the window is surely done, see addNotify()
 
 	private static final int XINC = 12;
 	private static final int YINC = 16;
@@ -45,7 +47,7 @@ public class ImageWindow extends Frame implements FocusListener, WindowListener,
 	private static int count;
 	private static boolean centerOnScreen;
 	private static Point nextLocation;
-	public static long setMenuBarTime;	
+	public static long setMenuBarTime;	// Mac: duration (ms) of the last transfer of the menu bar from ImageJ to an ImageWindow
 	private int textGap = centerOnScreen?0:TEXT_GAP;
 	private int screenHeight, screenWidth;
 
@@ -57,14 +59,28 @@ public class ImageWindow extends Frame implements FocusListener, WindowListener,
 		window, presses the escape key, or closes the window. */
 	public boolean running2;
 	
+	/** Creates an empty window with the given title. Unlike the other constructors,
+	 *  this one does not display the window. */
 	public ImageWindow(String title) {
 		super(title);
 	}
 
+	/** Creates a window for the image and displays it (except in batch mode):
+	 *  The window is added to the WindowManager, becomes the current window and
+	 *  is shown on the screen (by subclasses that add components,
+	 *  e.g. StackWindow, at the end of their constructors).
+	 *  Usually, call imp.show() instead, which in macros also waits until
+	 *  the window is activated (see ImagePlus.waitTillActivated)
+	 *  (For stacks, instead of imp.show() the StackWindow constructor waits). */
 	public ImageWindow(ImagePlus imp) {
 		this(imp, null);
 	}
 
+	/** Creates a window for the image with the given canvas (a new canvas if null),
+	 *  displays it (except in batch mode and for subclasses with shownBySubclass()=true),
+	 *  and registers it with the WindowManager as current window.
+	 *  If the image already has a window, the new window replaces it at the same
+	 *  location, and the previous window is closed. */
 	public ImageWindow(ImagePlus imp, ImageCanvas ic) {
 		super(imp.getTitle());
 		if (SCALE>1.0) {
@@ -111,11 +127,9 @@ public class ImageWindow extends Frame implements FocusListener, WindowListener,
 				ic.update(previousWindow.getCanvas());
 			Point loc = previousWindow.getLocation();
 			setLocation(loc.x, loc.y);
-			if (!(this instanceof StackWindow || this instanceof PlotWindow)) { //layout now unless components will be added later
+			if (!shownBySubclass()) {   //layout now unless components will be added later (StackWindow, HistogramWindow, etc.)
 				pack();
-				if (IJ.isMacro())
-					imp.setDeactivated(); //prepare for waitTillActivated (imp may have been activated before if it gets a new Window now)
-				show();
+				showIfNotVisible();
 			}
 			if (ic.getMagnification()!=0.0)
 				imp.setTitle(imp.getTitle());
@@ -143,15 +157,103 @@ public class ImageWindow extends Frame implements FocusListener, WindowListener,
 				GUI.center(this);
 			nextLocation = null;
 			centerOnScreen = false;
+			//(when running ImageJ as a library (IJ.getInstance()==null), histograms are not shown)
 			if (Interpreter.isBatchMode() || (IJ.getInstance()==null&&this instanceof HistogramWindow)) {
 				WindowManager.setTempCurrentImage(imp);
 				Interpreter.addBatchModeImage(imp);
-			} else {
-				if (IJ.isMacro())
-					imp.setDeactivated(); //prepare for waitTillActivated (imp may have been activated previously and gets a new Window now)
-				show();
-			}
+			} else if (!shownBySubclass()) // subclasses with shownBySubclass()=true add components and call showIfNotVisible when complete
+				showIfNotVisible();
 		}
+	}
+
+	/** Subclasses that add components (buttons, panels, sliders...) after the ImageWindow constructor
+	 *  should override this method to return true and call showIfNotVisible() at the end of their
+	 *  constructor, when the window is complete. This avoids modifying the window while it is
+	 *  being shown (possibly on the Event Dispatch Thread).
+	 *  If shownBySubclass() returns false, the ImageWindow constructor shows the window.
+	 *  The method shownBySubclass is called by the ImageWindow constructor, thus the overriding
+	 *  method must not depend on fields of the subclass (they are not initialized yet); it should
+	 *  simply return true for a subclass that calls showIfNotVisible() in its constructor. */
+	protected boolean shownBySubclass() {
+		return false;
+	}
+
+	/** Shows this window, unless it is visible already or in batch mode.
+	 *  Called at the end of the ImageWindow constructor, except for subclasses that add further
+	 *  components (see shownBySubclass); these subclasses call it when the window is complete,
+	 *  so it is not modified after it is displayed.
+	 *  When not called on the Event Dispatch Thread (EDT; the EventQueue thread), the window
+	 *  is shown on the EDT, i.e., possibly later. Nevertheless, isVisible() is true already
+	 *  when showIfNotVisible() returns.
+	 *  At this moment, also the layout (window and canvas size, magnification) is complete. */
+	protected void showIfNotVisible() {
+		if (isVisible() || Interpreter.isBatchMode() || (IJ.getInstance()==null&&this instanceof HistogramWindow))
+			return;
+		if (IJ.isMacro())
+			imp.setDeactivated(); //prepare for waitTillActivated (imp may have been activated previously and gets a new Window now)
+		if (EventQueue.isDispatchThread())
+			show();
+		else {
+			showRequested = true;
+			Enqueuer.runLater(new Runnable() {public void run() {
+				try {
+					if (showRequested && !closed && isDisplayable()  // not if closed in the meanwhile
+							&& !ImageWindow.super.isVisible())           // or shown by another call (would bring it to the front)
+						show();
+				} finally {
+					showRequested = false;
+				}
+			}});
+		}
+	}
+
+	/** Returns whether this window is visible or will be shown soon: true also while
+	 *  showing the window is queued on the EventQueue (the Event Dispatch Thread),
+	 *  see showIfNotVisible.
+	 *  As with any Window, 'visible' does not mean that the window manager of the
+	 *  operating system already shows it on the screen. */
+	public boolean isVisible() {
+		boolean requested = showRequested;  // read the volatile flag first: if it is false because the queued show()
+		boolean visible = super.isVisible(); // is done, the Java memory model ensures we see visible=true afterwards
+		if (visible && requested)
+			showRequested = false;          // shown already (e.g. by another call of show), no need to show it again
+		return visible || requested;
+	}
+
+	/** Called by AWT when the window is displayed for the first time (or after dispose).
+	 *  Then the window manager may resize it temporarily (e.g. KDE under X11, when the
+	 *  size of the title bar becomes known). Such resizing must not shrink the image
+	 *  canvas, as if the user had resized the window. Thus, ImageLayout does not resize
+	 *  the canvas during the first 500 ms.
+	 *  Note: ImageWindow must not override show() or setVisible(boolean); Fiji's
+	 *  ij1-patcher adds these methods to ImageWindow. */
+	public void addNotify() {
+		noCanvasResizeUntil = System.currentTimeMillis() + 500;
+		super.addNotify();
+	}
+
+	/** Disposes this window; a queued show() (see showIfNotVisible) is cancelled */
+	public void dispose() {
+		showRequested = false;
+		super.dispose();
+	}
+
+	/** Overrides Window.hide(), which is also called by setVisible(false):
+	 *  a queued show() (see showIfNotVisible) is cancelled */
+	public void hide() {
+		showRequested = false;
+		super.hide();
+	}
+
+	/** Returns whether ImageLayout may adapt the size of the image canvas to the window size.
+	 *  False while the window is being displayed (see addNotify()).
+	 *  This works around a problem seen mainly on Linux with KDE Plasma: there, the
+	 *  window manager may briefly make a new window smaller by the height of the title bar,
+	 *  and the canvas shrank accordingly. E.g. in HistogramWindows, the
+	 *  contents were then cropped at the top and bottom (missing subtitle, or cropped
+	 *  text or buttons below the histogram). */
+	boolean canResizeCanvas() {
+		return System.currentTimeMillis() >= noCanvasResizeUntil;
 	}
 
 	private void setLocationAndSize(boolean updating) {
@@ -258,7 +360,7 @@ public class ImageWindow extends Frame implements FocusListener, WindowListener,
 		return getInsets(true);
 	}
 
-	/** Override Container getInsets() to make room for some text above the image.
+	/** Override Container getInsets() to make room for some text (the subtitle) above the image.
 	 *  With "includeSmallImageMargins", also includes the margins for padding an image
 	 *  that is too small for the window size. */
 	public Insets getInsets(boolean includeSmallImageMargins) {
@@ -283,6 +385,12 @@ public class ImageWindow extends Frame implements FocusListener, WindowListener,
 			return;
 		if (textGap!=0) {
 			Insets insets = super.getInsets();
+			int textAreaHeight = (ic!=null ? ic.getY() : insets.top+textGap) - insets.top;
+			if (textAreaHeight>0) {  // clear the subtitle area: paint may be called without clearing (e.g. after resizing),
+				g.setColor(getBackground());   // then antialiased text drawn twice would look bold
+				g.fillRect(insets.left, insets.top, getWidth()-insets.left-insets.right, textAreaHeight);
+				g.setColor(getForeground());
+			}
 			Color savec = null;
 			if (imp.isComposite()) {
 				CompositeImage ci = (CompositeImage)imp;
@@ -377,7 +485,8 @@ public class ImageWindow extends Frame implements FocusListener, WindowListener,
 			s += " (inverting LUT)";
 	 	return s+"; "+getImageSize(imp);
 	}
-	
+
+	/** Memory size of the image (stack), as shown in the subtitle and in the Window menu */
 	public static String getImageSize(ImagePlus imp) {
 		if (imp==null)
 			return null;
@@ -449,8 +558,12 @@ public class ImageWindow extends Frame implements FocusListener, WindowListener,
 			yloc = 0;
 		}
 		WindowManager.removeWindow(this);
-		if (ij!=null && ij.quitting())  // this may help avoid thread deadlocks
+		if (ij!=null && ij.quitting()) {  // quitting: do not wait for the EDT, this may help avoid thread deadlocks
+			Enqueuer.runLater(new Runnable() {public void run() {
+				dispose();                // the user may still cancel quitting at the next image ("save changes?")
+			}});
 			return true;
+		}
 		Rectangle bounds = getBounds();
 		if (!IJ.isMacro()
 		&& bounds.y<screenHeight/3 && (bounds.y+bounds.height)<=screenHeight
@@ -481,26 +594,32 @@ public class ImageWindow extends Frame implements FocusListener, WindowListener,
 		repaint();
 	}
 	
-	public void updateImage(ImagePlus imp) {
+	/** Adapts the window to a new image size or stack size (called by ImagePlus).
+	 *  May be called from any thread. The window is updated on the
+	 *  Event Dispatch Thread (EDT; the EventQueue thread), i.e., possibly later. */
+	public void updateImage(final ImagePlus imp) {
         if (imp!=this.imp)
             throw new IllegalArgumentException("imp!=this.imp");
-		this.imp = imp;
-        ic.updateImage(imp);
-        setLocationAndSize(true);
-        if (this instanceof StackWindow) {
-        	StackWindow sw = (StackWindow)this;
-        	int stackSize = imp.getStackSize();
-        	int nScrollbars = sw.getNScrollbars();
-        	if (stackSize==1 && nScrollbars>0)
-        		sw.removeScrollbars();
-        	else if (stackSize>1 && nScrollbars==0)
-        		sw.addScrollbars(imp);
-        }
-        pack();
-		repaint();
-		maxBounds = getMaximumBounds();
-		setMaximizedBounds(maxBounds);
-		setMaxBoundsTime = System.currentTimeMillis();
+		Enqueuer.runLater(new Runnable() {public void run() {
+			if (imp!=ImageWindow.this.imp || closed)
+				return;                     // window closed or got another image in the meanwhile
+			ic.updateImage(imp);
+			setLocationAndSize(true);
+			if (ImageWindow.this instanceof StackWindow) {
+				StackWindow sw = (StackWindow)ImageWindow.this;
+				int stackSize = imp.getStackSize();
+				int nScrollbars = sw.getNScrollbars();
+				if (stackSize==1 && nScrollbars>0)
+					sw.removeScrollbars();
+				else if (stackSize>1 && nScrollbars==0)
+					sw.addScrollbars(imp);
+			}
+			pack();
+			repaint();
+			maxBounds = getMaximumBounds();
+			setMaximizedBounds(maxBounds);
+			setMaxBoundsTime = System.currentTimeMillis();
+		}});
 	}
 
 	public ImageCanvas getCanvas() {
@@ -572,12 +691,17 @@ public class ImageWindow extends Frame implements FocusListener, WindowListener,
 		return comp;
 	}
 	
+	/** Enlarges the window to the largest size for this image on the screen.
+	 *  May be called from any thread; done on the
+	 *  Event Dispatch Thread (EDT; the EventQueue thread), i.e., possibly later. */
 	public void maximize() {
 		if (GenericDialog.getInstance()!=null && IJ.isMacOSX() && IJ.isJava18())
 			return; // workaround for OSX/Java 8 maximize bug 
-		Rectangle rect = getMaximumBounds();
-		if (IJ.debugMode) IJ.log("maximize: "+rect);
-		setLocationAndSize(rect.x, rect.y, rect.width, rect.height);
+		Enqueuer.runLater(new Runnable() {public void run() {
+			Rectangle rect = getMaximumBounds();
+			if (IJ.debugMode) IJ.log("maximize: "+rect);
+			setLocationAndSize(rect.x, rect.y, rect.width, rect.height);
+		}});
 	}
 	
 	public void minimize() {
@@ -592,10 +716,22 @@ public class ImageWindow extends Frame implements FocusListener, WindowListener,
 		return closed;
 	}
 	
+	/** Brings this window to the front. When called by a program (not on the EDT),
+	 *  activation of other windows is ignored for a short time (see WindowManager.isUnwantedActivation),
+	 *  and the window is brought to the front on the EDT, i.e., possibly later
+	 *  (after showing it, if this is still queued). */
+	public void toFront() {
+		if (EventQueue.isDispatchThread())
+			super.toFront();
+		else
+			Enqueuer.toFront(this);   // also calls WindowManager.setProgramWindow, then this method on the EDT
+	}
+
 	public void focusGained(FocusEvent e) {
 		if (!Interpreter.isBatchMode() && ij!=null && !ij.quitting() && imp!=null) {
 			//if (IJ.debugMode) IJ.log("focusGained: "+imp);
-			WindowManager.setCurrentWindow(this);
+			if (!WindowManager.isUnwantedActivation(this))  // not when a program has just selected another window
+				WindowManager.setCurrentWindow(this);
 		}
 	}
 
@@ -606,14 +742,19 @@ public class ImageWindow extends Frame implements FocusListener, WindowListener,
 		if (imp==null)
 			return;
 		ImageJ ij = IJ.getInstance();
-		if (ij!=null && !closed && !ij.quitting() && !Interpreter.isBatchMode())
-			WindowManager.setCurrentWindow(this);
+		if (ij!=null && !closed && !ij.quitting() && !Interpreter.isBatchMode()) {
+			if (WindowManager.isUnwantedActivation(this))  // a program has just selected another window
+				WindowManager.restoreProgramWindow();
+			else
+				WindowManager.setCurrentWindow(this);
+		}
 		Roi roi = imp.getRoi();
 		if (roi!=null && (roi instanceof PointRoi))
 			PointToolOptions.update();
 		if (imp.isComposite())
 			Channels.updateChannels();
-		imp.setActivated(); // notify ImagePlus that image has been activated
+		if (!closed && imp.getWindow()==this)  // not a late event of a window that was closed or replaced
+			imp.setActivated(); // notify ImagePlus that image has been activated
 	}
 	
 	public void windowClosing(WindowEvent e) {
@@ -722,12 +863,16 @@ public class ImageWindow extends Frame implements FocusListener, WindowListener,
     	nextLocation = new Point(x, y);
     }
 
-    /** Moves and resizes this window. Changes the 
-    	 magnification so the image fills the window. */
-    public void setLocationAndSize(int x, int y, int width, int height) {
-		setBounds(x, y, width, height);
-		getCanvas().fitToWindow();
-		pack();
+    /** Moves and resizes this window. Changes the
+    	 magnification so the image fills the window.
+    	 May be called from any thread; done on the
+    	 Event Dispatch Thread (EDT; the EventQueue thread), i.e., possibly later. */
+    public void setLocationAndSize(final int x, final int y, final int width, final int height) {
+		Enqueuer.runLater(new Runnable() {public void run() {
+			setBounds(x, y, width, height);
+			getCanvas().fitToWindow();
+			pack();
+		}});
 	}
 	
     @Override

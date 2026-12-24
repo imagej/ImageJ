@@ -122,6 +122,7 @@ public class PlotWindow extends ImageWindow implements ActionListener, ItemListe
 		super(createImage(title, xLabel, yLabel, xValues, yValues));
 		plot = staticPlot;
 		((PlotCanvas)getCanvas()).setPlot(plot);
+		showIfNotVisible();  // as previously; draw() will add the buttons later
 	}
 
 	/**
@@ -254,6 +255,7 @@ public class PlotWindow extends ImageWindow implements ActionListener, ItemListe
 		GUI.scale(bottomPanel);
 		maximizeCoordinatesLabelWidth();
 		pack();
+		showIfNotVisible();
 
 		ImageProcessor ip = plot.getProcessor();
 		boolean ipIsColor = ip instanceof ColorProcessor;
@@ -264,8 +266,12 @@ public class PlotWindow extends ImageWindow implements ActionListener, ItemListe
 			imp.updateAndDraw();
 		if (listValues)
 			showList(/*useLabels=*/false);
-		else
-			ic.requestFocus();	//have focus on the canvas, not the button, so that pressing the space bar allows panning
+		else {
+			final ImageCanvas ic = this.ic;  //the window is visible now: on the EDT (Enqueuer)
+			Enqueuer.runLater(new Runnable() {public void run() {
+				ic.requestFocus();	//have focus on the canvas, not the button, so that pressing the space bar allows panning
+			}});
+		}
 		if (Prefs.autoLivePlots && bgThread==null)
 			enableLivePlot();
 	}
@@ -325,11 +331,12 @@ public class PlotWindow extends ImageWindow implements ActionListener, ItemListe
 
 	/** Shows the text in the coordinate&status readout field at the bottom.
 	 *  This text may get temporarily replaced for 'tooltips' (mouse over range arrows etc.).
-	 *  Call with a null argument to enable coordinate readout again. */
+	 *  Call with a null argument to enable coordinate readout again.
+	 *  May be called from any thread; the text is set on the Event Dispatch Thread (EDT), possibly later. */
 	public void showStatus(String text) {
 		userStatusText = text;
 		if (statusLabel != null)
-			statusLabel.setText(text == null ? "" : text);
+			Enqueuer.setText(statusLabel, text == null ? "" : text);
 	}
 
 	/** Names for popupMenu items. Update NUM_MENU_ITEMS at the top when adding new ones! */
@@ -821,9 +828,7 @@ public class PlotWindow extends ImageWindow implements ActionListener, ItemListe
 		if (IJ.debugMode) IJ.log("PlotWindow.createListeners");
 		ImagePlus.addImageListener(this);
 		Roi.addRoiListener(this);
-		Font font = live.getFont();
-		live.setFont(new Font(font.getName(), Font.BOLD, font.getSize()));
-		live.setForeground(Color.red);
+		Enqueuer.setBoldRed(live, true);   // 'Live' button: live mode
 	}
 
 	/** Disables live plotting (when currently active) */
@@ -836,11 +841,7 @@ public class PlotWindow extends ImageWindow implements ActionListener, ItemListe
 		bgThread = null;
 		ImagePlus.removeImageListener(this);
 		Roi.removeRoiListener(this);
-		if (live != null) {
-			Font font = live.getFont();
-			live.setFont(new Font(font.getName(), Font.PLAIN, font.getSize()));
-			live.setForeground(Color.black);
-		}
+		Enqueuer.setBoldRed(live, false);  // may be called from any thread (e.g. imageClosed)
 	}
 
 
@@ -879,8 +880,9 @@ public class PlotWindow extends ImageWindow implements ActionListener, ItemListe
 		while (true) {
 			IJ.wait(50);	//delay to make sure the roi has been updated
 			Plot plot = plotMaker!=null?plotMaker.getPlot():null;
-			if (doUpdate && plot!=null && plot.getNumPlotObjects()>0) {
-				plot.useTemplate(this.plot, this.plot.templateFlags | Plot.COPY_SIZE | Plot.COPY_LABELS | Plot.COPY_AXIS_STYLE |
+			Plot oldPlot = this.plot;	//local copy: dispose (closing the window) sets it to null
+			if (doUpdate && plot!=null && oldPlot!=null && plot.getNumPlotObjects()>0) {
+				plot.useTemplate(oldPlot, oldPlot.templateFlags | Plot.COPY_SIZE | Plot.COPY_LABELS | Plot.COPY_AXIS_STYLE |
 						Plot.COPY_CONTENTS_STYLE | Plot.COPY_LEGEND | Plot.COPY_EXTRA_OBJECTS);
 				plot.setPlotMaker(plotMaker);
 				this.plot = plot;
@@ -924,6 +926,11 @@ public class PlotWindow extends ImageWindow implements ActionListener, ItemListe
 
 	public static int getDefaultFontSize() {
 		return defaultFontSize;
+	}
+
+	/** This class adds components and calls showIfNotVisible() when complete */
+	protected boolean shownBySubclass() {
+		return true;
 	}
 
 }

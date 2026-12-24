@@ -78,8 +78,8 @@ public class ImageJ extends Frame implements ActionListener,
 	MouseListener, KeyListener, WindowListener, ItemListener, Runnable {
 
 	/** Plugins should call IJ.getVersion() or IJ.getFullVersion() to get the version string. */
-	public static final String VERSION = "1.54u";
-	public static final String BUILD = "";
+	public static final String VERSION = "1.54v";
+	public static final String BUILD = "1";
 	public static Color backgroundColor = new Color(237,237,237);
 	/** SansSerif, 12-point, plain font. */
 	public static final Font SansSerif12 = new Font("SansSerif", Font.PLAIN, 12);
@@ -188,6 +188,7 @@ public class ImageJ extends Frame implements ActionListener,
 
 		IJ.init(this, applet);
 		addKeyListener(this);
+		resetKeysWhenFocusLeavesImageJ();
 		addWindowListener(this);
 		setFocusTraversalKeysEnabled(false);
 		m.installStartupMacroSet(); //add custom tools
@@ -208,14 +209,14 @@ public class ImageJ extends Frame implements ActionListener,
 				if (IJ.isWindows() && (size.height>108||IJ.javaVersion()>=10)) {
 					// workaround for IJ window layout and FileDialog freeze problems with Windows 10 Creators Update
 					IJ.wait(10);
-					pack();
+					Enqueuer.pack(this);            // the window is visible already
 					if (IJ.debugMode) IJ.log("pack()");
 					if (!Prefs.jFileChooserSettingChanged)
 						Prefs.useJFileChooser = true;
 				} else if (IJ.isMacOSX()) {
 					Rectangle maxBounds = GUI.getMaxWindowBounds(this);
 					if (loc.x+size.width>maxBounds.x+maxBounds.width)
-						setLocation(loc.x, loc.y);
+						Enqueuer.setLocation(this, loc.x, loc.y);
 				}
 			}
 		}
@@ -309,8 +310,13 @@ public class ImageJ extends Frame implements ActionListener,
 		return new Point(ijX, maxBounds.y);
 	}
 	
-	void showStatus(String s) {
-        statusLine.setText(s);
+	/** Displays the text in the status bar. May be called from any thread;
+	 *  the status bar (a Swing JLabel) is updated on the
+	 *  Event Dispatch Thread (EDT; the EventQueue thread), i.e., possibly later. */
+	void showStatus(final String s) {
+		Enqueuer.runLater(new Runnable() {public void run() {
+			statusLine.setText(s);
+		}});
 	}
 
 	public ProgressBar getProgressBar() {
@@ -644,6 +650,21 @@ public class ImageJ extends Frame implements ActionListener,
 	public void keyReleased(KeyEvent e) {
 		IJ.setKeyUp(e.getKeyCode());
 	}
+
+	/** When the keyboard focus goes to another application (e.g. with alt-tab), ImageJ does not get
+	 *  the 'key released' events. Then IJ.altKeyDown() etc. would remain true; e.g. a file dropped
+	 *  later would be opened as a TextWindow instead of the Editor (as with the alt key down).
+	 *  Thus, the shift, control, alt and space keys are set 'up' when the focus leaves ImageJ. */
+	private void resetKeysWhenFocusLeavesImageJ() {
+		try {
+			Toolkit.getDefaultToolkit().addAWTEventListener(new AWTEventListener() {
+				public void eventDispatched(AWTEvent e) {
+					if (e.getID()==WindowEvent.WINDOW_LOST_FOCUS && ((WindowEvent)e).getOppositeWindow()==null)
+						IJ.setKeyUp(IJ.ALL_KEYS);  // focus went to another application (or nowhere)
+				}
+			}, AWTEvent.WINDOW_FOCUS_EVENT_MASK);
+		} catch (SecurityException e) {}
+	}
 			
 	/** called when escape pressed */
 	void abortPluginOrMacro(ImagePlus imp) {
@@ -907,12 +928,16 @@ public class ImageJ extends Frame implements ActionListener,
 		commandName = name;
 	}
 	
+	/** Adapts the ImageJ window to a new GUI scale. May be called from any thread;
+	 *  done on the Event Dispatch Thread (EDT; the EventQueue thread), i.e., possibly later. */
 	public void resize() {
-		double scale = Prefs.getGuiScale();
-		toolbar.init();
-		statusLine.setFont(new Font("SansSerif", Font.PLAIN, (int)(13*scale)));
-		progressBar.init((int)(ProgressBar.WIDTH*scale), (int)(ProgressBar.HEIGHT*scale));
-		pack();
+		Enqueuer.runLater(new Runnable() {public void run() {
+			double scale = Prefs.getGuiScale();
+			toolbar.init();
+			statusLine.setFont(new Font("SansSerif", Font.PLAIN, (int)(13*scale)));
+			progressBar.init((int)(ProgressBar.WIDTH*scale), (int)(ProgressBar.HEIGHT*scale));
+			pack();
+		}});
 	}
 	
   /** Handles exceptions on the EDT. */

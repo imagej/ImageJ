@@ -39,6 +39,7 @@ import java.util.*;
  * version 13-Sep-2013 added the findMaxima() and findMinima() functions for arrays (Norbert Vischer)
  * version 20-Mar-2014 Watershed segmentation of EDM with tolerance>=1.0 does not kill fine particles
  * version 11-Mar-2019 adds "strict" option, "noise tolerance" renamed to "prominence"
+ * version 11-Dec-2026 bug fixes, sort on floatToIntBits
  */
 
 public class MaximumFinder implements ExtendedPlugInFilter, DialogListener {
@@ -66,9 +67,9 @@ public class MaximumFinder implements ExtendedPlugInFilter, DialogListener {
     /** output type names */
     final static String[] outputTypeNames = new String[]
         {"Single Points", "Maxima Within Tolerance", "Segmented Particles", "Point Selection", "List", "Count"};
-    /** whether to exclude maxima at the edge of the image*/
+    /** whether to exclude maxima at the edge of the image */
     private static boolean excludeOnEdges;
-    /** whether to accept maxima only in the thresholded height range*/
+    /** whether to accept maxima only in the thresholded height range */
     private static boolean useMinThreshold;
     /** whether to find darkest points on light background */
     private static boolean lightBackground;
@@ -78,7 +79,7 @@ public class MaximumFinder implements ExtendedPlugInFilter, DialogListener {
     private boolean   thresholded;                  // whether the input image has a threshold
     private boolean   roiSaved;                     // whether the filter has changed the roi and saved the original roi
     private boolean   previewing;                   // true while dialog is displayed (processing for preview)
-    private Vector    checkboxes;                   // a reference to the Checkboxes of the dialog
+    private Checkbox  thresholdCheckbox;            // the "Above lower threshold" checkbox of the dialog (if any)
     private boolean thresholdWarningShown = false;  // whether the warning "can't find minima with thresholding" has been shown
     private Label     messageArea;                  // reference to the textmessage area for displaying the number of maxima
     private double    progressDone;                 // for progress bar, fraction of work done so far
@@ -128,20 +129,21 @@ public class MaximumFinder implements ExtendedPlugInFilter, DialogListener {
         }
         GenericDialog gd = new GenericDialog(command);
         String unit = (imp.getCalibration()!=null)?imp.getCalibration().getValueUnit():null;
+        if ("Gray Value".equals(unit)) unit = null;
         int digits = (ip instanceof FloatProcessor || unit != null) ? 2 : 0;
-        if (unit.equals("Gray Value")) unit = null;
         gd.addNumericField("Prominence >",tolerance, digits, 6, unit);
         gd.addCheckbox("Strict", strict);
         gd.addCheckbox("Exclude edge maxima", excludeOnEdges);
-        if (thresholded)
+        if (thresholded) {
             gd.addCheckbox("Above lower threshold", useMinThreshold);
+            thresholdCheckbox = (Checkbox)gd.getCheckboxes().lastElement();
+        }
         gd.addCheckbox("Light background", lightBackground);
         gd.addChoice("Output type:", outputTypeNames, outputTypeNames[dialogOutputType]);
         gd.addPreviewCheckbox(pfr, "Preview point selection");
         gd.addMessage("    "); //space for number of maxima
         messageArea = (Label)gd.getMessage();
         gd.addDialogListener(this);
-        checkboxes = gd.getCheckboxes();
         previewing = true;
 		gd.addHelp(IJ.URL2+"/docs/menus/process.html#find-maxima");
         gd.showDialog();          //input by the user (or macro) happens here
@@ -179,7 +181,7 @@ public class MaximumFinder implements ExtendedPlugInFilter, DialogListener {
                 return false;               // if faulty input is not detected during preview, "cancel" quits
             thresholdWarningShown = true;
             useMinThreshold = false;
-            ((Checkbox)(checkboxes.elementAt(1))).setState(false); //reset "Above Lower Threshold" checkbox
+            Enqueuer.setState(thresholdCheckbox, false);   //reset "Above Lower Threshold" checkbox
         }
         if (!gd.isPreviewActive() && messageArea!=null)
             messageArea.setText("");        // no "nnn Maxima" message when not previewing
@@ -486,11 +488,12 @@ public class MaximumFinder implements ExtendedPlugInFilter, DialogListener {
      */
     public ByteProcessor findMaxima(ImageProcessor ip, double tolerance, boolean strict, double threshold,
             int outputType, boolean excludeOnEdges, boolean isEDM) {
-        if (dirOffset == null) makeDirectionOffsets(ip);
+        if (dirOffset == null || width != ip.getWidth() || height != ip.getHeight())
+            makeDirectionOffsets(ip);
         Rectangle roi = ip.getRoi();
         byte[] mask = ip.getMaskArray();
         if (threshold!=ImageProcessor.NO_THRESHOLD && ip.getCalibrationTable()!=null &&
-                threshold>0 && threshold<ip.getCalibrationTable().length)
+                threshold>=0 && threshold<ip.getCalibrationTable().length)
             threshold = ip.getCalibrationTable()[(int)threshold];   //convert threshold to calibrated
         ByteProcessor typeP = new ByteProcessor(width, height);     //will be a notepad for pixel types
         byte[] types = (byte[])typeP.getPixels();
@@ -515,13 +518,10 @@ public class MaximumFinder implements ExtendedPlugInFilter, DialogListener {
         if (Thread.currentThread().isInterrupted()) return null;
         IJ.showStatus("Getting sorted maxima...");
         long[] maxPoints = maximumPossible ?
-                getSortedMaxPoints(ip, typeP, excludeEdgesNow, isEDM, globalMin, globalMax, threshold) : new long[0];
+                getSortedMaxPoints(ip, typeP, excludeEdgesNow, isEDM, globalMin, threshold) : new long[0];
         if (Thread.currentThread().isInterrupted()) return null;
         IJ.showStatus("Analyzing  maxima...");
-        float maxSortingError = 0;
-        if (ip instanceof FloatProcessor)   //sorted sequence may be inaccurate by this value
-            maxSortingError = 1.1f * (isEDM ? SQRT2/2f : (globalMax-globalMin)/2e9f);
-        analyzeAndMarkMaxima(ip, typeP, maxPoints, excludeEdgesNow, isEDM, globalMin, tolerance, strict, outputType, maxSortingError);
+        analyzeAndMarkMaxima(ip, typeP, maxPoints, excludeEdgesNow, isEDM, globalMin, tolerance, strict, outputType);
         //new ImagePlus("Pixel types",typeP.duplicate()).show();
         if (outputType==POINT_SELECTION || outputType==LIST || outputType==COUNT)
             return null;
@@ -566,13 +566,15 @@ public class MaximumFinder implements ExtendedPlugInFilter, DialogListener {
      * @param excludeEdgesNow Whether to exclude edge pixels
      * @param isEDM     Whether ip is a float Euclidian distance map
      * @param globalMin The minimum value of the image or roi
-     * @param threshold The threshold (calibrated) below which no pixels are processed. Ignored if ImageProcessor.NO_THRESHOLD
-     * @return          Maxima sorted by value. In each array element (long, i.e., 64-bit integer), the value
-     *                  is encoded in the upper 32 bits and the pixel offset in the lower 32 bit
+     * @param threshold The threshold (calibrated) below which no pixels are processed. Ignored if
+     *                  ImageProcessor.NO_THRESHOLD
+     * @return          Maxima sorted by value. In each array element (long, i.e., 64-bit integer),
+     *                  the pixel value is encoded in the upper 32 bits and the index in the
+     *                  pixels array in the lower 32 bit
      * Note: Do not use the positions of the points marked as MAXIMUM in typeP, they are invalid for images with a roi.
      */    
     long[] getSortedMaxPoints(ImageProcessor ip, ByteProcessor typeP, boolean excludeEdgesNow,
-            boolean isEDM, float globalMin, float globalMax, double threshold) {
+            boolean isEDM, float globalMin, double threshold) {
         Rectangle roi = ip.getRoi();
         byte[] types =  (byte[])typeP.getPixels();
         int nMax = 0;  //counts local maxima
@@ -583,10 +585,10 @@ public class MaximumFinder implements ExtendedPlugInFilter, DialogListener {
             if (y%50==0 && thread.isInterrupted()) return null;
             for (int x=roi.x, i=x+y*width; x<roi.x+roi.width; x++, i++) {      // for better performance with rois, restrict search to roi
                 float v = ip.getPixelValue(x,y);
-                float vTrue = isEDM ? trueEdmHeight(x,y,ip) : v;  // for EDMs, use interpolated ridge height
-                if (v==globalMin) continue;
+                if (v==globalMin || Float.isNaN(v)) continue;   // NaN never qualifies as a maximum
                 if (excludeEdgesNow && (x==0 || x==width-1 || y==0 || y==height-1)) continue;
                 if (checkThreshold && v<threshold) continue;
+                float vTrue = isEDM ? trueEdmHeight(x,y,ip) : v;  // for EDMs, use interpolated ridge height
                 boolean isMax = true;
                 /* check wheter we have a local maximum.
                  Note: For an EDM, we need all maxima: those of the EDM-corrected values
@@ -611,15 +613,16 @@ public class MaximumFinder implements ExtendedPlugInFilter, DialogListener {
         if (thread.isInterrupted()) return null;
         //long t1 = System.currentTimeMillis();IJ.log("markMax:"+(t1-t0));
         
-        float vFactor = (float)(2e9/(globalMax-globalMin)); //for converting float values into a 32-bit int
         long[] maxPoints = new long[nMax];                  //value (int) is in the upper 32 bit, pixel offset in the lower
         int iMax = 0;
-        for (int y=roi.y; y<roi.y+roi.height; y++)           //enter all maxima into an array
+        for (int y=roi.y; y<roi.y+roi.height; y++)          //enter all maxima into an array
             for (int x=roi.x, p=x+y*width; x<roi.x+roi.width; x++, p++)
                 if (types[p]==MAXIMUM) {
                     float fValue = isEDM?trueEdmHeight(x,y,ip):ip.getPixelValue(x,y);
-                    int iValue = (int)((fValue-globalMin)*vFactor); //32-bit int, linear function of float value
-                    maxPoints[iMax++] = (long)iValue<<32|p;
+                    int highBits = Float.floatToIntBits(fValue);
+                    if ((highBits & 0x80000000) != 0)       // negative?
+                        highBits = highBits ^ 0x7fffffff;   // -0 (0x80000000) becomes -1 (0xffffffff)
+                    maxPoints[iMax++] = ((long)highBits)<<32 | p;
                 }
         //long t2 = System.currentTimeMillis();IJ.log("makeArray:"+(t2-t1));
         if (thread.isInterrupted()) return null;
@@ -636,18 +639,14 @@ public class MaximumFinder implements ExtendedPlugInFilter, DialogListener {
     * @param isEDM          whether ip is a (float) Euclidian distance map
     * @param globalMin      minimum pixel value in ip
     * @param tolerance      minimum pixel value difference for two separate maxima
-    * @param maxSortingError sorting may be inaccurate, sequence may be reversed for maxima having values
-    *                       not deviating from each other by more than this (this could be a result of
-    *                       precision loss when sorting ints instead of floats, or because sorting does not
-    *                       take the height correction in 'trueEdmHeight' into account
     * @param outputType 
     */   
    void analyzeAndMarkMaxima(ImageProcessor ip, ByteProcessor typeP, long[] maxPoints, boolean excludeEdgesNow,
-        boolean isEDM, float globalMin, double tolerance, boolean strict, int outputType, float maxSortingError) {
+        boolean isEDM, float globalMin, double tolerance, boolean strict, int outputType) {
         byte[] types =  (byte[])typeP.getPixels();
-        float[] edmPixels = isEDM ? (float[])ip.getPixels() : null;
         int nMax = maxPoints.length;
         int [] pList = new int[width*height];       //here we enter points starting from a maximum
+        AreaFill fill = new AreaFill(ip, types, pList, isEDM, (float)tolerance, strict, excludeEdgesNow);
         xyCoordinates = null;
         Roi roi = null;
         boolean displayOrCount = outputType==POINT_SELECTION||outputType==LIST||outputType==COUNT;
@@ -666,107 +665,46 @@ public class MaximumFinder implements ExtendedPlugInFilter, DialogListener {
             int x0 = offset0 % width;               
             int y0 = offset0 / width;
             float v0 = isEDM?trueEdmHeight(x0,y0,ip):ip.getPixelValue(x0,y0);
-            boolean sortingError;
-            do {                                    //repeat if we have encountered a sortingError
-                pList[0] = offset0;
-                types[offset0] |= (EQUAL|LISTED);   //mark first point as equal height (to itself) and listed
-                int listLen = 1;                    //number of elements in the list
-                int listI = 0;                      //index of current element in the list
-                boolean isEdgeMaximum = (x0==0 || x0==width-1 || y0==0 || y0==height-1);
-                sortingError = false;       //if sorting was inaccurate: a higher maximum was not handled so far
-                boolean maxPossible = true;         //it may be a true maximum
-                double xEqual = x0;                 //for creating a single point: determine average over the
-                double yEqual = y0;                 //  coordinates of contiguous equal-height points
-                int nEqual = 1;                     //counts xEqual/yEqual points that we use for averaging
-                do {                                //while neigbor list is not fully processed (to listLen)
-                    int offset = pList[listI];
+            fill.fill(x0, y0, v0);                  //in typeP, mark all points within the tolerance
+            int listLen = fill.listLen;
+            boolean maxPossible = fill.maxPossible;
+            boolean isEdgeMaximum = fill.isEdgeMaximum;
+            double xEqual = fill.xEqual, yEqual = fill.yEqual;
+            int nEqual = fill.nEqual;
+            int listI;
+
+            int resetMask = ~(maxPossible?LISTED:(LISTED|EQUAL));
+            xEqual /= nEqual;
+            yEqual /= nEqual;
+            double minDist2 = 1e20;
+            int nearestI = 0;
+            for (listI=0; listI<listLen; listI++) {
+                int offset = pList[listI];
+                int x = offset % width;
+                int y = offset / width;
+                types[offset] &= resetMask;         //reset attributes no longer needed
+                types[offset] |= PROCESSED;         //mark as processed
+                if (maxPossible) {
+                    types[offset] |= MAX_AREA;
+                    if ((types[offset]&EQUAL)!=0) {
+                        double dist2 = (xEqual-x)*(double)(xEqual-x) + (yEqual-y)*(double)(yEqual-y);
+                        if (dist2 < minDist2) {
+                            minDist2 = dist2;       //this could be the best "single maximum" point
+                            nearestI = listI;
+                        }
+                    }
+                }
+            } // for listI
+            if (maxPossible) {
+                int offset = pList[nearestI];
+                types[offset] |= MAX_POINT;
+                if (displayOrCount && !(excludeEdgesNow && isEdgeMaximum)) {
                     int x = offset % width;
                     int y = offset / width;
-                    boolean isInner = (y!=0 && y!=height-1) && (x!=0 && x!=width-1); //not necessary, but faster than isWithin
-                    for (int d=0; d<8; d++) {       //analyze all neighbors (in 8 directions) at the same level
-                        int offset2 = offset+dirOffset[d];
-                        if ((isInner || isWithin(x, y, d)) && (types[offset2]&LISTED)==0) {
-                            if (isEDM && edmPixels[offset2]<=0)
-                                continue;   //ignore the background (non-particles)
-                            if ((types[offset2]&PROCESSED)!=0) {
-                                maxPossible = false; //we have reached a point processed previously, thus it is no maximum now
-                                break;
-                            }
-                            int x2 = x+DIR_X_OFFSET[d];
-                            int y2 = y+DIR_Y_OFFSET[d];
-                            float v2 = isEDM ? trueEdmHeight(x2, y2, ip) : ip.getPixelValue(x2, y2);
-                            if (v2 > v0 + maxSortingError) {
-                                maxPossible = false;    //we have reached a higher point, thus it is no maximum
-                                break;
-                            } else if (v2 >= v0-(float)tolerance) {
-                                if (v2 > v0) {          //maybe this point should have been treated earlier
-                                    sortingError = true;
-                                    offset0 = offset2;
-                                    v0 = v2;
-                                    x0 = x2;
-                                    y0 = y2;
-
-                                }
-                                pList[listLen] = offset2;
-                                listLen++;              //we have found a new point within the tolerance
-                                types[offset2] |= LISTED;
-                                if ((x2==0 || x2==width-1 || y2==0 || y2==height-1) && (strict || v2 >= v0)) {
-                                    isEdgeMaximum = true;
-                                    if (excludeEdgesNow) {
-                                        maxPossible = false;
-                                        break;          //we have an edge maximum
-                                    }
-                                }
-                                if (v2==v0) {           //prepare finding center of equal points (in case single point needed)
-                                    types[offset2] |= EQUAL;
-                                    xEqual += x2;
-                                    yEqual += y2;
-                                    nEqual ++;
-                                }
-                            }
-                        } // if isWithin & not LISTED
-                    } // for directions d
-                    listI++;
-                } while (listI < listLen);
-
-				if (sortingError)  {				  //if x0,y0 was not the true maximum but we have reached a higher one
-					for (listI=0; listI<listLen; listI++)
-						types[pList[listI]] = 0;	//reset all points encountered, then retry
-				} else {
-					int resetMask = ~(maxPossible?LISTED:(LISTED|EQUAL));
-					xEqual /= nEqual;
-					yEqual /= nEqual;
-					double minDist2 = 1e20;
-					int nearestI = 0;
-					for (listI=0; listI<listLen; listI++) {
-						int offset = pList[listI];
-						int x = offset % width;
-						int y = offset / width;
-						types[offset] &= resetMask;		//reset attributes no longer needed
-						types[offset] |= PROCESSED;		//mark as processed
-						if (maxPossible) {
-							types[offset] |= MAX_AREA;
-							if ((types[offset]&EQUAL)!=0) {
-								double dist2 = (xEqual-x)*(double)(xEqual-x) + (yEqual-y)*(double)(yEqual-y);
-								if (dist2 < minDist2) {
-									minDist2 = dist2;	//this could be the best "single maximum" point
-									nearestI = listI;
-								}
-							}
-						}
-					} // for listI
-					if (maxPossible) {
-						int offset = pList[nearestI];
-						types[offset] |= MAX_POINT;
-						if (displayOrCount && !(this.excludeOnEdges && isEdgeMaximum)) {
-							int x = offset % width;
-							int y = offset / width;
-							if (roi==null || roi.contains(x, y))
-								xyCoordinates.addPoint(x, y);
-						}
-					}
-				} //if !sortingError
-			} while (sortingError);				        //redo if we have encountered a higher maximum: handle it now.
+                    if (roi==null || roi.contains(x, y))
+                        xyCoordinates.addPoint(x, y);
+                }
+            }
         } // for all maxima iMax
         if (nMax == 0)                                  //no initial maxima at all? then consider all as 'within tolerance'
             Arrays.fill(types, (byte)(PROCESSED|MAX_AREA));
@@ -800,7 +738,7 @@ public class MaximumFinder implements ExtendedPlugInFilter, DialogListener {
                 rt.incrementCounter();
                 rt.setValue("Count", rt.size()-1, npoints);
                 int measurements = Analyzer.getMeasurements();
-                if ((measurements&Measurements.LABELS)!=0) {
+                if ((measurements&Measurements.LABELS)!=0 && imp!=null) {
                     String s = imp.getTitle();
                     String roiName = roi!=null?roi.getName():null;
                     if (roiName!=null)
@@ -1203,7 +1141,6 @@ public class MaximumFinder implements ExtendedPlugInFilter, DialogListener {
                         int x = xy&intEncodeXMask;
                         int y = (xy&intEncodeYMask)>>intEncodeShift;
                         int pOffset = x + y*width;
-                        if ((pixels[pOffset]&255)==255) IJ.log("ERROR");
                         boolean addToNext = false;
                         if (x==0 || y==0 || x==width-1 || y==height-1)
                             addToNext = true;           //image border
@@ -1391,6 +1328,110 @@ public class MaximumFinder implements ExtendedPlugInFilter, DialogListener {
         if (nPasses==0) return;
         progressDone += deltaProgress;
         IJ.showProgress(progressDone/nPasses);
+    }
+
+    /** Scanline flood fill of the area within the tolerance around a maximum, for analyzeAndMarkMaxima.
+     *  The area consists of all points 8-connected to the maximum with a value between v0-tolerance and v0
+     *  (for EDMs, with peak-height correction; EDM values of 0 are background and never part of the area).
+     *  All points of the area are entered into pList and marked as LISTED in 'types'. While filling,
+     *  if we note that the area touches a point processed previously or a higher point, it is no maximum
+     *  (maxPossible=false).
+     *  The area is filled line by line: A 'run' is a horizontal sequence of contiguous listed points in one
+     *  line (y). Runs whose neighborhood still has to be explored are kept on a stack. For each run taken
+     *  from the stack, (1) the run is extended to the left and right as far as the points belong to the area,
+     *  (2) the lines above and below are scanned from one pixel left of the run to one pixel right of it
+     *  (thus including diagonal neighbors, 8-connected). Each sequence of points of the area found there
+     *  is listed and pushed onto the stack as a new run.
+     *  Since each point is listed only once (when found first), its value is read only once; only points at
+     *  the border of the area (not listed) may be read repeatedly.
+     *  An AreaFill instance is local to one analyzeAndMarkMaxima call (a MaximumFinder may be used by
+     *  parallel threads, e.g. by the EDM for Watershed of stacks), thus the state of the fill is kept
+     *  in this class. */
+    private class AreaFill {
+        ImageProcessor ip; byte[] types; int[] pList; float[] edmPixels;
+        boolean isEDM, strict, excludeEdgesNow;
+        float tolerance, v0;
+        int listLen, nEqual;                        //output: number of points in pList, number of points with value v0
+        boolean maxPossible, isEdgeMaximum;         //output
+        double xEqual, yEqual;                      //output: sum of coordinates of the points with value v0
+        int[] runs = new int[300];                  //stack of runs to process, 3 ints per run: y, xStart, xEnd
+        int nRuns;                                  //number of ints used in 'runs' (3 per run)
+
+        AreaFill(ImageProcessor ip, byte[] types, int[] pList, boolean isEDM, float tolerance, boolean strict, boolean excludeEdgesNow) {
+            this.ip = ip; this.types = types; this.pList = pList; this.isEDM = isEDM;
+            this.tolerance = tolerance; this.strict = strict; this.excludeEdgesNow = excludeEdgesNow;
+            edmPixels = isEDM ? (float[])ip.getPixels() : null;
+        }
+
+        /** Lists in 'types' all points connected to the maximum at x0, y0 (value v0) within the tolerance */
+        void fill(int x0, int y0, float v0) {
+            this.v0 = v0;
+            listLen = 0; nEqual = 0; xEqual = 0; yEqual = 0; nRuns = 0;
+            maxPossible = true;
+            isEdgeMaximum = false;
+            add(x0, y0);                            //the maximum itself is the first point (and run)
+            pushRun(y0, x0, x0);
+            while (nRuns > 0) {                     //as long as there are runs with unexplored neighbors
+                nRuns -= 3;                         //take the last run from the stack
+                int y = runs[nRuns], xl = runs[nRuns+1], xr = runs[nRuns+2];
+                while (xl>0 && add(xl-1, y)) xl--;  //extend the run to the left and right
+                while (xr<width-1 && add(xr+1, y)) xr++;
+                for (int y2=y-1; y2<=y+1; y2+=2) {  //find runs in the lines above and below (8-connected)
+                    if (y2<0 || y2>=height) continue;
+                    int xEnd = Math.min(xr+1, width-1);
+                    for (int x2=Math.max(xl-1, 0); x2<=xEnd; x2++) {
+                        if (add(x2, y2)) {          //a new run starts here (points listed already are skipped)
+                            int xStart = x2;
+                            while (x2<xEnd && add(x2+1, y2)) x2++; //follow it within the range we scan
+                            pushRun(y2, xStart, x2); //it may extend beyond xEnd; this is done when taken from the stack
+                        }
+                    }
+                }
+            }
+        }
+
+        /** Lists in 'types' the point x, y if it is within the tolerance and not listed yet; returns whether listed.
+         *  Also sets maxPossible=false if the point was processed previously or is higher than the maximum,
+         *  and notes edge points and points with the same value as the maximum (for the single point). */
+        boolean add(int x, int y) {
+            int offset = x + y*width;
+            if ((types[offset]&LISTED)!=0 || (isEDM && edmPixels[offset]<=0))
+                return false;                       //listed already or background (non-particles) of EDM
+            if ((types[offset]&PROCESSED)!=0) {
+                maxPossible = false;                //we have reached a point processed previously, thus it is no maximum now
+                return false;
+            }
+            float v = isEDM ? trueEdmHeight(x, y, ip) : ip.getPixelValue(x, y);
+            if (v > v0) {
+                maxPossible = false;                //we have reached a higher point, thus it is no maximum
+                return false;
+            }
+            if (v < v0 - tolerance)
+                return false;
+            pList[listLen++] = offset;
+            types[offset] |= LISTED;
+            if ((x==0 || x==width-1 || y==0 || y==height-1) && (strict || v >= v0)) {
+                isEdgeMaximum = true;
+                if (excludeEdgesNow)
+                    maxPossible = false;            //we have an edge maximum
+            }
+            if (v == v0) {                          //prepare finding center of equal points (in case single point needed)
+                types[offset] |= EQUAL;
+                xEqual += x;
+                yEqual += y;
+                nEqual++;
+            }
+            return true;
+        }
+
+        /** Puts a run onto the stack, enlarging the stack if required */
+        void pushRun(int y, int xStart, int xEnd) {
+            if (nRuns+3 > runs.length)
+                runs = Arrays.copyOf(runs, runs.length*2);
+            runs[nRuns++] = y;
+            runs[nRuns++] = xStart;
+            runs[nRuns++] = xEnd;
+        }
     }
 
 }

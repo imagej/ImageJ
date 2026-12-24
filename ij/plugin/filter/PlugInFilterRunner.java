@@ -6,10 +6,14 @@ import ij.plugin.filter.PlugInFilter.*;
 import ij.plugin.filter.*;
 import ij.measure.Calibration;
 import ij.macro.Interpreter;
+import ij.util.ThreadUtil;
 import java.awt.*;
-import java.util.*;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
-public class PlugInFilterRunner implements Runnable, DialogListener {
+public class PlugInFilterRunner implements DialogListener {
 	private String command;					// the command, can be but need not be the name of the PlugInFilter
 	private Object theFilter;					// the instance of the PlugInFilter
 	private ImagePlus imp;
@@ -18,19 +22,20 @@ public class PlugInFilterRunner implements Runnable, DialogListener {
 	private boolean previewCheckboxOn;			// the state of the preview checkbox (true = on)
 	private boolean bgPreviewOn;		// tells the background thread that preview is allowed
 	private boolean bgKeepPreview;		// tells the background thread to keep the result of preview
+	private volatile boolean previewKept;	// whether the preview thread has finished and kept its result
 	private Thread previewThread;		 // the thread of the preview
+	private volatile boolean dialogClosed;	// no more preview after the dialog has been closed
 	private GenericDialog gd;			 // the dialog (if it registers here by setDialog)
 	private Checkbox previewCheckbox;	 // reference to the preview Checkbox of the dialog
 	private long previewTime;				// time (ms) needed for preview processing
 	private boolean ipChanged;			// whether the image data have been changed
 	private int processedAsPreview;			// the slice processed during preview (if non-zero)
 	private Object snapshotPixels;		// the snapshot to show we have one and for undo in case of parallel actions intervening
-	private Hashtable<Thread, int[]> slicesForThread;		// gives first&last slice that a given thread should process
-	private Hashtable<Thread, ImageProcessor> roisForThread;// gives ROI that a given thread should process
-	Hashtable sliceForThread = new Hashtable(); // here the stack slice currently processed is stored.
+	private final ThreadLocal<Integer> sliceNumber = new ThreadLocal<Integer>(); // the stack slice currently processed by a thread
 	private int nPasses;						// the number of calls to the run(ip) method of the filter
 	private int pass;						// passes done so far
 	private boolean doStack;
+	private final AtomicBoolean outOfMemoryReported = new AtomicBoolean(); // to report it only once (several threads)
 
 	/** The constructor runs a PlugInFilter or ExtendedPlugInFilter by calling its
 	 * setup, run, etc. methods. For details, see the documentation of interfaces
@@ -58,14 +63,32 @@ public class PlugInFilterRunner implements Runnable, DialogListener {
 				return;					// exit if image is in use
 			nPasses = ((flags&PlugInFilter.CONVERT_TO_FLOAT)!=0) ? imp.getProcessor().getNChannels():1;
 		}
+		ImagePlus lockedImp = imp;
+		try {
+			runFilter();
+		} finally {						// also in case of an exception: unlock the image (exactly once)
+			if (lockedImp != null) {
+				ImageWindow win = lockedImp.getWindow();
+				if (win!=null) {
+					win.running = false;
+					win.running2 = false;
+				}
+				lockedImp.unlock();
+			}
+		}
+	}
+
+	/** Shows the dialog (if an ExtendedPlugInFilter) and runs the filter. The image (if any) has been locked previously */
+	private void runFilter() {
 		if (theFilter instanceof ExtendedPlugInFilter) { // calling showDialog required?
 			try {
 				flags = ((ExtendedPlugInFilter)theFilter).showDialog(imp, command, this);  // D I A L O G (may include preview)
-			} catch(Exception e) {
+			} catch(RuntimeException e) {
+				synchronized(this) {dialogClosed = true;}
 				killPreview();
-				if (Macro.MACRO_CANCELED.equals(e.getMessage()))
-					throw new RuntimeException(Macro.MACRO_CANCELED);
+				throw e;		// e.g. Macro.MACRO_CANCELED; other exceptions are reported by the caller (previously ignored, then running the filter)
 			}
+			synchronized(this) {dialogClosed = true;}	// e.g. GenericDialog.dispose calls dialogItemChanged after 'OK'
 			if (snapshotPixels != null)
 				Undo.setup(Undo.FILTER, imp);			// ip has a snapshot that may be used for Undo
 			boolean keepPreviewFlag = (flags&ExtendedPlugInFilter.KEEP_PREVIEW)!=0;
@@ -73,16 +96,17 @@ public class PlugInFilterRunner implements Runnable, DialogListener {
 					previewCheckbox!=null && previewCheckboxOn) {
 				bgKeepPreview = true;
 				waitForPreviewDone();
-				processedAsPreview = imp.getCurrentSlice();
+				if (previewKept)			// not if the preview was interrupted (e.g. a parameter changed) or failed;
+					processedAsPreview = imp.getCurrentSlice();	// then the image has been reverted
+				else
+					previewTime = 0;
 			} else {
 				killPreview();
 				previewTime = 0;
 			}
 		} // if ExtendedPlugInFilter
 		if ((flags&PlugInFilter.DONE)!=0) {
-			if (imp != null)
-				imp.unlock();
-			return;
+			return;						// (the image is unlocked by the caller)
 		} else if (imp==null) {
 			((PlugInFilter)theFilter).run(null);		// not DONE, but NO_IMAGE_REQUIRED
 			return;
@@ -133,28 +157,21 @@ public class PlugInFilterRunner implements Runnable, DialogListener {
 				if ((flags&PlugInFilter.PARALLELIZE_STACKS)!=0) {
 					threads = Prefs.getThreads(); // multithread support for multiprocessor machines
 					if (threads>slicesToDo) threads = slicesToDo;
-					if (threads>1) slicesForThread = new Hashtable<Thread, int[]>(threads-1);
 				}
-				int startSlice = 1;
-				for (int i=1; i<threads; i++) {				// setup the background threads
-					int endSlice = (slicesToDo*i)/threads;
-					if (processedAsPreview!=0 && processedAsPreview<=endSlice) endSlice++;
-					Thread bgThread = new Thread(this, command+" "+startSlice+"-"+endSlice);
-					slicesForThread.put(bgThread, new int[] {startSlice, endSlice});
-					bgThread.start();
-					//IJ.log("Stack: Thread for slices "+startSlice+"-"+endSlice+" started");
-					startSlice = endSlice+1;
-				}
-				//IJ.log("Stack: Slices "+startSlice+"-"+slices+" by main thread");
-				processStack(startSlice, slices);			// the current thread does the rest
-				if (slicesForThread != null) {
-					while (slicesForThread.size()>0) {	  // for all other threads:
-						Thread theThread = (Thread)slicesForThread.keys().nextElement();
-						try {
-							theThread.join();				// wait until thread has finished
-						} catch (InterruptedException e) {}
-						slicesForThread.remove(theThread);	// and remove it from the list.
-					}
+				// Each thread takes the next unprocessed slice when it is ready, thus faster threads
+				// (e.g. on faster CPU cores) process more slices than slower ones.
+				AtomicInteger nextSlice = new AtomicInteger(1);
+				Callable[] callables = new Callable[Math.max(threads-1, 0)];
+				for (int i=0; i<callables.length; i++)		// tasks for the other threads (ThreadUtil thread pool)
+					callables[i] = stackCallable(nextSlice, slices);
+				// Not ThreadUtil.startAndJoin: an exception in the current thread should be passed on
+				// to the caller as without parallelization (e.g. Macro.MACRO_CANCELED, or to show the
+				// stack trace), but only after the other threads have finished.
+				Future[] futures = ThreadUtil.start(callables);
+				try {
+					processStack(nextSlice, slices);		// the current thread also processes slices
+				} finally {
+					ThreadUtil.joinAll(futures);			// wait until the other threads have finished
 				}
 			}
 		} // end processing:
@@ -170,42 +187,40 @@ public class PlugInFilterRunner implements Runnable, DialogListener {
 			imp.changes = true;
 			imp.updateAndDraw();
 		}
-		ImageWindow win = imp.getWindow();
-		if (win!=null) {
-			win.running = false;
-			win.running2 = false;
-		}
-		imp.unlock();
 	}
 
-	/** Process a stack or part of it. The slice given by class variable
-	 *	processedAsPreview remains unchanged.
-	 * @param firstSlice Slice number of the first slice to be processed
-	 * @param endSlice	 Slice number of the last slice to be processed
+	/** Process a stack or part of it. The slices are taken one by one from 'nextSlice',
+	 *	which may be shared with other threads processing the same stack. This method
+	 *	returns when 'nextSlice' has passed 'lastSlice' (or on 'Esc').
+	 *	The slice given by class variable processedAsPreview remains unchanged.
+	 * @param nextSlice	 Slice number of the next slice to be processed, incremented for each slice
+	 * @param lastSlice	 Slice number of the last slice to be processed
 	 */
-	private void processStack(int firstSlice, int endSlice) {
+	private void processStack(AtomicInteger nextSlice, int lastSlice) {
 		ImageStack stack = imp.getStack();
-		ImageProcessor ip = stack.getProcessor(firstSlice);
-		prepareProcessor(ip, imp);
-		ip.setLineWidth(Line.getWidth());		//in contrast to imp.getProcessor, stack.getProcessor does not do this
+		ImageProcessor ip = null;
 		FloatProcessor fp = null;
-		int slices = imp.getNSlices();
-		for (int i=firstSlice; i<=endSlice; i++) {
-			if (i != processedAsPreview) {
-				announceSliceNumber(i);
-				ip.setPixels(stack.getPixels(i));
-				ip.setSliceNumber(i);
-				ip.setSnapshotPixels(null);
-				processOneImage(ip, fp, null);
-				if (IJ.escapePressed()) {IJ.beep(); break;}
+		while (true) {
+			int i = nextSlice.getAndIncrement();
+			if (i > lastSlice) break;
+			if (i == processedAsPreview) continue;
+			if (ip == null) {
+				ip = stack.getProcessor(i);
+				prepareProcessor(ip, imp);
+				ip.setLineWidth(Line.getWidth());	//in contrast to imp.getProcessor, stack.getProcessor does not do this
 			}
+			announceSliceNumber(i);
+			ip.setPixels(stack.getPixels(i));
+			ip.setSliceNumber(i);
+			ip.setSnapshotPixels(null);
+			processOneImage(ip, fp, null);
+			if (IJ.escapePressed()) {IJ.beep(); break;}
 		}
 	}
 
-	/** prepare an ImageProcessor by setting roi and CalibrationTable.
+	/** Prepares an ImageProcessor by setting roi and CalibrationTable from the ImagePlus
 	 */
 	private void prepareProcessor(ImageProcessor ip, ImagePlus imp) {
-		ImageProcessor mask = imp.getMask();
 		Roi roi = imp.getRoi();
 		if (roi!=null && roi.isArea())
 			ip.setRoi(roi);
@@ -213,12 +228,12 @@ public class PlugInFilterRunner implements Runnable, DialogListener {
 			ip.setRoi((Roi)null);
 		if (imp.getStackSize()>1) {
 			ImageProcessor ip2 = imp.getProcessor();
-			double min1 = ip2.getMinThreshold();
-			double max1 = ip2.getMaxThreshold();
-			double min2 = ip.getMinThreshold();
-			double max2 = ip.getMaxThreshold();
-			if (min1!=ImageProcessor.NO_THRESHOLD && (min1!=min2||max1!=max2))
-				ip.setThreshold(min1, max1, ImageProcessor.NO_LUT_UPDATE);
+			double impMin = ip2.getMinThreshold();
+			double impMax = ip2.getMaxThreshold();
+			double min = ip.getMinThreshold();
+			double max = ip.getMaxThreshold();
+			if (impMin!=ImageProcessor.NO_THRESHOLD && (impMin!=min || impMax!=max))
+				ip.setThreshold(impMin, impMax, ImageProcessor.NO_LUT_UPDATE);
 		}
 		//float[] cTable = imp.getCalibration().getCTable();
 		//ip.setCalibrationTable(cTable);
@@ -313,7 +328,7 @@ public class PlugInFilterRunner implements Runnable, DialogListener {
 		}
 	}
 
-	/** process an image or a single color channel of an RGB image by splitting
+	/** Processes an image or a single color channel of an RGB image by splitting
 	 *	into ROIs and using a separate thread for each roi */
 	private void processChannelUsingThreads(ImageProcessor ip) {
 		ImageProcessor mask = ip.getMask();
@@ -322,36 +337,27 @@ public class PlugInFilterRunner implements Runnable, DialogListener {
 		if (IJ.debugMode)
 			IJ.log("processing channel: "+threads);
 		if (threads>roi.height) threads = roi.height;
-		if (threads>1) roisForThread = new Hashtable<Thread, ImageProcessor>(threads-1);
+		Callable[] callables = new Callable[Math.max(threads-1, 0)];
+		Integer slice = sliceNumber.get();
 		int y1 = roi.y;
-		for (int i=1; i<threads; i++) {
+		for (int i=1; i<threads; i++) {				// tasks for the other threads (ThreadUtil thread pool)
 			int y2 = roi.y+(roi.height*i)/threads-1;
-			Thread bgThread = new Thread(this, command+" "+y1+"-"+y2);
 			Rectangle roi2 = new Rectangle(roi.x, y1, roi.width, y2-y1+1);
-			roisForThread.put(bgThread, duplicateProcessor(ip, roi2));
-			bgThread.start();
+			callables[i-1] = roiCallable(duplicateProcessor(ip, roi2), slice);
 			if (IJ.debugMode)
-				IJ.log("  starting thread: "+y1+"-"+y2);
+				IJ.log("  task for lines "+y1+"-"+y2);
 			y1 = y2+1;
 		}
 		if (IJ.debugMode)
-			IJ.log("  main thread "+y1+"-"+(roi.y+roi.height));
-		Rectangle roi2 = new Rectangle(roi.x, y1, roi.width, roi.y+roi.height-y1);
-		((PlugInFilter)theFilter).run(duplicateProcessor(ip, roi2)); 	// current thread does the rest
-		pass++;
-		if (roisForThread!=null) {
-			for (Enumeration<Thread> en = roisForThread.keys(); en.hasMoreElements();) {
-				Thread theThread = en.nextElement();
-				try {
-					theThread.join();		// wait until thread has finished
-				} catch (InterruptedException e) { // if preview cancelled:
-					interruptRoiThreads(roisForThread); //interrupt all threads and join
-					Thread.currentThread().interrupt(); //restore 'interrupted' state
-					break;
-				}
-			}
+			IJ.log("  current thread "+y1+"-"+(roi.y+roi.height));
+		Future[] futures = ThreadUtil.start(callables);   // not startAndJoin, see processing of stacks
+		try {
+			Rectangle roi2 = new Rectangle(roi.x, y1, roi.width, roi.y+roi.height-y1);
+			((PlugInFilter)theFilter).run(duplicateProcessor(ip, roi2)); 	// current thread does the rest
+			pass++;
+		} finally {
+			ThreadUtil.joinAll(futures);           // if interrupted (preview), cancels the tasks; keeps the 'interrupted' status
 		}
-		roisForThread = null;
 		ip.setMask(mask);  // restore ROI
 		ip.setRoi(roi);
 	}
@@ -362,15 +368,42 @@ public class PlugInFilterRunner implements Runnable, DialogListener {
 		return ip2;
 	}
 
-	/** interrupt threads processing the rois of an image and wait till they have finished */
-	void interruptRoiThreads(Hashtable<Thread, ImageProcessor> roisForThread) {
-		if (roisForThread==null) return;	//class variable may become null in other thread
-		for (Enumeration<Thread> en = roisForThread.keys(); en.hasMoreElements();)
-			((Thread)en.nextElement()).interrupt(); //interrupt all threads
-		for (Enumeration<Thread> en = roisForThread.keys(); en.hasMoreElements();)
-			try {
-				((Thread)en.nextElement()).join();
-			} catch (Exception e){}
+	/** Returns a task processing stack slices (PARALLELIZE_STACKS), taking the next slice
+	 *  from 'nextSlice' (shared with the other threads) until 'lastSlice'. */
+	private Callable stackCallable(final AtomicInteger nextSlice, final int lastSlice) {
+		return new Callable() {
+			public Object call() {
+				try {
+					processStack(nextSlice, lastSlice);
+				} catch (Throwable err) {
+					logError(err);
+				} finally {
+					sliceNumber.remove();        // the thread of the pool will be reused
+				}
+				return null;
+			}
+		};
+	}
+
+	/** Returns a task processing the roi of 'ip', a duplicate of the image processor with
+	 *  a part of the roi (PARALLELIZE_IMAGES). 'slice' is the stack slice number that
+	 *  getSliceNumber() returns in this task (may be null). */
+	private Callable roiCallable(final ImageProcessor ip, final Integer slice) {
+		return new Callable() {
+			public Object call() {
+				sliceNumber.set(slice);
+				try {
+					((PlugInFilter)theFilter).run(ip);
+				} catch (Throwable err) {
+					logError(err);
+				} finally {
+					ip.setPixels(null);
+					ip.setSnapshotPixels(null);
+					sliceNumber.remove();        // the thread of the pool will be reused
+				}
+				return null;
+			}
+		};
 	}
 
 	/** test whether an ImagePlus can be processed based on the flags specified
@@ -426,56 +459,62 @@ public class PlugInFilterRunner implements Runnable, DialogListener {
 		IJ.error(s);
 	}
 
-	/** Make the slice number accessible to the PlugInFilter by putting it
-	 * into the appropriate hashtable.
+	/** Make the slice number accessible to the PlugInFilter via getSliceNumber().
+	 *  The slice number is saved as a ThreadLocal.
 	 */
 	private void announceSliceNumber(int slice) {
-		synchronized(sliceForThread){
-			Integer number = Integer.valueOf(slice);
-			sliceForThread.put(Thread.currentThread(), number);
-		}
+		sliceNumber.set(Integer.valueOf(slice));
 	}
 
-	/** Return the slice number currently processed by the calling thread.
-	 * @return The slice number. Returns -1 on error (when not processing).
+	/** Return the stack position currently processed by the calling thread.
+	 *  Alternatively, the stack position can be also obtained from the ImageProcessor via
+	 *  its getSliceNumber() method.
+	 * @return The stack position (1...nSlices). Returns -1 on error (when not processing).
 	 */
 	public int getSliceNumber() {
-		synchronized(sliceForThread){
-			Integer number = (Integer)sliceForThread.get(Thread.currentThread());
-			return (number==null) ? -1 : number.intValue();
-		}
+		Integer number = sliceNumber.get();
+		return (number==null) ? -1 : number.intValue();
 	}
 
-	/** The dispatcher for the background threads */
-	public void run() {
-		Thread thread = Thread.currentThread();
-		try {
-			if (thread==previewThread)
-				runPreview();
-			else if (roisForThread!=null && roisForThread.containsKey(thread)) {
-				ImageProcessor ip = (ImageProcessor)roisForThread.get(thread);
-				((PlugInFilter)theFilter).run(ip);
-				ip.setPixels(null);
-				ip.setSnapshotPixels(null);
-			} else if (slicesForThread!=null && slicesForThread.containsKey(thread)) {
-				int[] range = (int[])slicesForThread.get(thread);
-				processStack(range[0], range[1]);
-			} else
-				IJ.error("PlugInFilterRunner internal error:\nunsolicited background thread");
-		} catch (Exception err) {
-			if (thread==previewThread) {
-				gd.previewRunning(false);
-				IJ.wait(100); // needed on Macs
-				previewCheckbox.setState(false);
-				bgPreviewOn = false;
-				previewThread = null;
+	/** Starts the background thread for preview (previewThread) */
+	private void startPreviewThread() {
+		bgPreviewOn = true;
+		previewThread = new Thread(new Runnable() {
+			public void run() {
+				try {
+					runPreview();
+				} catch (Throwable err) {
+					gd.previewRunning(false);
+					IJ.wait(100); // needed on Macs
+					Enqueuer.setState(previewCheckbox, false);  // currently the preview thread, set checkbox on the EDT
+					bgPreviewOn = false;
+					previewThread = null;
+					logError(err);
+				}
 			}
-			String msg = ""+err;
-			if (msg.indexOf(Macro.MACRO_CANCELED)==-1) {
-				IJ.beep();
-				IJ.log("ERROR: "+msg+"\nin "+thread.getName()+
-					"\nat "+(err.getStackTrace()[0])+"\nfrom "+(err.getStackTrace()[1]));
-			}
+		}, command+" Preview");
+		int priority = Thread.currentThread().getPriority() - 2;
+		if (priority < Thread.MIN_PRIORITY) priority = Thread.MIN_PRIORITY;
+		previewThread.setPriority(priority);   //preview on lower priority than dialog
+		previewThread.start();
+		if (IJ.debugMode)
+			IJ.log(command+" Preview thread was started");
+	}
+
+	/** Logs an exception or error that has occurred in a background thread (except 'Macro canceled');
+	 *  'out of memory' is reported only once */
+	private void logError(Throwable err) {
+		if (err instanceof OutOfMemoryError) {
+			if (!outOfMemoryReported.getAndSet(true))
+				IJ.outOfMemory(command);
+			return;
+		}
+		String msg = ""+err;
+		if (msg.indexOf(Macro.MACRO_CANCELED) < 0) {
+			IJ.beep();
+			StackTraceElement[] trace = err.getStackTrace();
+			IJ.log("ERROR: "+msg+"\nin "+command+" (thread "+Thread.currentThread().getName()+")"+
+				(trace.length>0 ? "\nat "+trace[0] : "")+(trace.length>1 ? "\nfrom "+trace[1] : ""));
 		}
 	}
 
@@ -495,74 +534,80 @@ public class PlugInFilterRunner implements Runnable, DialogListener {
 			snapshotPixels = ip.getSnapshotPixels();
 		}
 		boolean previewDataOk = false;
-		while(bgPreviewOn) {
-			if (previewCheckboxOn) gd.previewRunning(true); // visual feedback
-			interruptable: {
-				if (imp.getRoi() != originalRoi) {
-					imp.setRoi(originalRoi);		// restore roi; the PlugInFilter may have affected it
-					if (originalRoi!=null && originalRoi.isArea())
-						ip.setRoi(originalRoi);
-					else
-						ip.setRoi((Roi)null);
+		boolean finished = false;                // becomes true unless there is an exception
+		previewKept = false;
+		try {
+			while(bgPreviewOn) {
+				if (previewCheckboxOn) gd.previewRunning(true); // visual feedback
+				interruptable: {
+					if (imp.getRoi() != originalRoi) {
+						imp.setRoi(originalRoi);     // restore roi; the PlugInFilter may have affected it
+						if (originalRoi!=null && originalRoi.isArea())
+							ip.setRoi(originalRoi);
+						else
+							ip.setRoi((Roi)null);
+					}
+					if (ipChanged) {                 // restore image data if necessary
+						ip.setSnapshotPixels(snapshotPixels);
+						ip.reset();
+					}
+					ipChanged = false;
+					previewDataOk = false;
+					long startTime = System.currentTimeMillis();
+					pass = 0;
+					if (theFilter instanceof ExtendedPlugInFilter)
+						((ExtendedPlugInFilter)theFilter).setNPasses(nPasses); //this should reset pass in the filter
+					if (thread.isInterrupted())
+						break interruptable;
+					//IJ.log("process preview start now");
+					processOneImage(ip, fp, snapshotPixels); // P R O C E S S   (sets ipChanged)
+					IJ.showProgress(1.0);
+					if (thread.isInterrupted())
+						break interruptable;
+					previewDataOk = true;
+					previewTime = System.currentTimeMillis() - startTime;
+					imp.updateAndDraw();
+					if (IJ.debugMode)
+						IJ.log("preview processing done");
 				}
-				if (ipChanged) {					// restore image data if necessary
+				gd.previewRunning(false);            // visual feedback
+				IJ.showStatus("");                   // delete last status messages from processing
+				synchronized(this) {
+					if (!bgPreviewOn)
+						break;                       // thread should stop and possibly keep the data
+					try {
+						wait();                      // wait for interrupted (don't keep preview) or notify (keep preview)
+					} catch (InterruptedException e) {
+						previewDataOk = false;
+					}
+				} // synchronized
+			} // while bgPreviewOn
+			finished = true;
+		} finally {                              // also after an exception: revert the image unless the result should be kept
+			if (thread.isInterrupted())
+				previewDataOk = false;           // interrupted always means "don't keep preview"
+			previewKept = finished && previewDataOk && bgKeepPreview;
+			if (!previewKept) {                  // no need to keep the result
+				imp.setRoi(originalRoi);         // restore roi
+				if (ipChanged) {                 // revert the image data
 					ip.setSnapshotPixels(snapshotPixels);
 					ip.reset();
+					ipChanged = false;
 				}
-				ipChanged = false;
-				previewDataOk = false;
-				long startTime = System.currentTimeMillis();
-				pass = 0;
-				if (theFilter instanceof ExtendedPlugInFilter)
-					((ExtendedPlugInFilter)theFilter).setNPasses(nPasses); //this should reset pass in the filter
-				if (thread.isInterrupted())
-					break interruptable;
-				//IJ.log("process preview start now");
-				processOneImage(ip, fp, snapshotPixels); // P R O C E S S   (sets ipChanged)
-				IJ.showProgress(1.0);
-				if (thread.isInterrupted())
-					break interruptable;
-				previewDataOk = true;
-				previewTime = System.currentTimeMillis() - startTime;
-				imp.updateAndDraw();
-				if (IJ.debugMode)
-					IJ.log("preview processing done");
 			}
-			gd.previewRunning(false);				// optical feedback
-			IJ.showStatus("");						//delete last status messages from processing
-			synchronized(this) {
-				if (!bgPreviewOn)
-					break;							//thread should stop and possibly keep the data
-				try {
-					wait();							//wait for interrupted (don't keep preview) or notify (keep preview)
-				} catch (InterruptedException e) {
-					previewDataOk = false;
-				}
-			} // synchronized
-		} // while bgPreviewOn
-		if (thread.isInterrupted())
-			previewDataOk = false;					//interrupted always means "don't keep preview"
-		if (!previewDataOk || !bgKeepPreview) {		//no need to keep the result
-			imp.setRoi(originalRoi);				//restore roi
-			if (ipChanged) {						//revert the image data
-				ip.setSnapshotPixels(snapshotPixels);
-				ip.reset();
-				ipChanged = false;
-			}
+			imp.updateAndDraw();                 // display current state of image (reset or result of preview)
+			sliceNumber.remove();                // no need to announce the slice number any more
 		}
-		imp.updateAndDraw();						//display current state of image (reset or result of preview)
-		sliceForThread.remove(thread);				//no need to announce the slice number any more
 	 }
 
 	/** stop the background process responsible for preview as fast as possible
 	 and wait until the preview thread has finished */
 	private void killPreview() {
-		if (previewThread == null) return;
+		Thread thePreviewThread = previewThread; // local copy: the preview thread sets it to null after an exception
+		if (thePreviewThread == null) return;
 		synchronized (this) {
-			previewThread.interrupt();		//ask for premature finishing (interrupt first -> no keepPreview)
-			bgPreviewOn = false;				//tell a possible background thread to terminate when it has finished
-			if (roisForThread!=null)
-				interruptRoiThreads(roisForThread);
+			thePreviewThread.interrupt();        // ask for premature finishing (interrupt first -> no keepPreview)
+			bgPreviewOn = false;                 // tell a possible background thread to terminate when it has finished
 		}
 		waitForPreviewDone();
 		imp.setOverlay(originalOverlay);
@@ -570,19 +615,21 @@ public class PlugInFilterRunner implements Runnable, DialogListener {
 
 	/** stop the background process responsible for preview and wait until the preview thread has finished */
 	private void waitForPreviewDone() {
-		if (previewThread.isAlive()) try {		//a NullPointerException is possible if the thread finishes in the meanwhile
-			previewThread.setPriority(Thread.currentThread().getPriority());
+		Thread thePreviewThread = previewThread; // local copy: the preview thread sets it to null after an exception
+		if (thePreviewThread == null) return;
+		if (thePreviewThread.isAlive()) try {
+			thePreviewThread.setPriority(Thread.currentThread().getPriority());
 		} catch (Exception e) {}
 		synchronized (this) {
-			bgPreviewOn = false;	 //tell a possible background thread to terminate
-			notify();							//(but finish processing unless interrupted)
+			bgPreviewOn = false;                 //tell a possible background thread to terminate
+			notify();							 //(but finish processing unless interrupted)
 		}
-		try {previewThread.join();}				//wait until the background thread is done
+		try {thePreviewThread.join();}           //wait until the background thread is done
 		catch (InterruptedException e){}
 		previewThread = null;
 	}
 
-	/* set the GenericDialog gd where the preview comes from (if gd is
+	/* Sets the GenericDialog gd where the preview comes from (if gd is
 	 * suitable for listening, i.e., if it has a preview checkbox).
 	 */
 	public void setDialog(GenericDialog gd) {
@@ -607,25 +654,22 @@ public class PlugInFilterRunner implements Runnable, DialogListener {
 	 *			dialog will enable the OK button)
 	 */
 	public boolean dialogItemChanged(GenericDialog gd, AWTEvent e) {
-		if (previewCheckbox == null || imp == null) return true;
+		if (previewCheckbox == null || imp == null || dialogClosed) return true;
 		previewCheckboxOn = previewCheckbox.getState();
 		if (previewCheckboxOn  && previewThread == null) {
-			bgPreviewOn = true;						//need to start a background thread for preview
-			previewThread = new Thread(this, command+" Preview");
-			int priority = Thread.currentThread().getPriority() - 2;
-			if (priority < Thread.MIN_PRIORITY) priority = Thread.MIN_PRIORITY;
-			previewThread.setPriority(priority);	//preview on lower priority than dialog
-			previewThread.start();
-			if (IJ.debugMode)
-				IJ.log(command+" Preview thread was started");
+			synchronized(this) {
+				if (!dialogClosed)
+					startPreviewThread();        // need to start a background thread for preview
+			}
 			return true;
 		}
-		if (previewThread != null) {				//thread runs already
-			if (!previewCheckboxOn) {				//preview toggled off
+		Thread thePreviewThread = previewThread; // local copy: the preview thread sets it to null after an exception
+		if (thePreviewThread != null) {          // thread runs already
+			if (!previewCheckboxOn) {            // preview toggled off
 				killPreview();
 				return true;
 			} else
-				previewThread.interrupt();	//all other changes: restart calculating preview (with new parameters)
+				thePreviewThread.interrupt();    // all other changes: restart calculating preview (with new parameters)
 		}
 		return true;
 	}

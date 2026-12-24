@@ -98,9 +98,19 @@ public class WindowOrganizer implements PlugIn {
 		int nRows = nPics/nColumns;
 		if ((nPics%nColumns)!=0)
 			nRows++;
-		hloc = XSTART;
-		vloc = YSTART;
-		
+		final int[] wList2 = wList;
+		final Rectangle screen2 = screen;
+		final int tileWidth2=tileWidth, tileHeight2=tileHeight;
+		Enqueuer.runAndWait(new Runnable() {public void run() {  // the windows are changed on the EDT
+			placeTiles(wList2, screen2, tileWidth2, tileHeight2);
+		}});
+	}
+
+	/** Places the windows for 'Tile'. Must be called on the Event Dispatch Thread (EDT) */
+	private void placeTiles(int[] wList, Rectangle screen, int tileWidth, int tileHeight) {
+		int nPics = wList.length;
+		int hloc = XSTART;
+		int vloc = YSTART;
 		for (int i=0; i<nPics; i++) {
 			if (hloc+tileWidth>screen.width) {
 				hloc = XSTART;
@@ -129,7 +139,14 @@ public class WindowOrganizer implements PlugIn {
 		return win;
 	}		
 			
-	void cascadeWindows(int[] wList) {
+	void cascadeWindows(final int[] wList) {
+		Enqueuer.runAndWait(new Runnable() {public void run() {  // the windows are changed on the EDT
+			cascadeWindows2(wList);
+		}});
+	}
+
+	/** Places the windows for 'Cascade'. Must be called on the Event Dispatch Thread (EDT) */
+	private void cascadeWindows2(int[] wList) {
 		Rectangle screen = GUI.getMaxWindowBounds(IJ.getInstance());
 		int x = XSTART;
 		int y = YSTART;
@@ -165,7 +182,7 @@ public class WindowOrganizer implements PlugIn {
 	void showImageJ() {
 		ImageJ ij = IJ.getInstance();
 		if (ij!=null)
-			ij.toFront();
+			WindowManager.toFront(ij);
 	}
 
 	void showAll(int[] wList) {
@@ -182,7 +199,7 @@ public class WindowOrganizer implements PlugIn {
 			for (int i=0; i<windows.length; i++)
 					WindowManager.toFront(windows[i]);
 		}
-		IJ.getInstance().toFront();
+		WindowManager.toFront(IJ.getInstance());
 	}
 
 }

@@ -465,10 +465,12 @@ public class ColorThresholder extends PlugInFrame implements PlugIn, Measurement
 		setVisible(true);
 
 		thread.start();
-		if (!checkImage()) return;
-		synchronized(this) {
-			notify();
-		}
+		Enqueuer.runAndWait(new Runnable() {public void run() { // the window is visible, update its controls on the EDT
+			if (!checkImage()) return;
+			synchronized(ColorThresholder.this) {
+				ColorThresholder.this.notify();
+			}
+		}});
 	}
 
 	public void run() {

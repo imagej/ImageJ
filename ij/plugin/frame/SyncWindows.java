@@ -617,12 +617,21 @@ public class SyncWindows extends PlugInFrame implements
 
 	/** Implementation of ImageListener interface: update window list, if image is opened or closed */
 	public void imageOpened(ImagePlus imp) {
-		updateWindowList();
+		updateWindowListLater();
 	}
 
 	/** Implementation of ImageListener interface: update window list, if image is opened or closed */
 	public void imageClosed(ImagePlus imp) {
-		updateWindowList();
+		updateWindowListLater();
+	}
+
+	/** Updates the window list on the Event Dispatch Thread (EDT; the EventQueue thread),
+	 *  possibly later. Images may be opened or closed by any thread (e.g. a macro). */
+	private void updateWindowListLater() {
+		Enqueuer.runLater(new Runnable() {public void run() {
+			if (isDisplayable())    // not if this window has been closed in the meanwhile
+				updateWindowList();
+		}});
 	}
 
 	public void imageUpdated(ImagePlus imp) {

@@ -6,7 +6,11 @@ import ij.measure.*;
 import ij.plugin.frame.Recorder;
 import java.awt.*;
 
-/** This plugin implements the commands in the Image/Zoom submenu. */
+/** This plugin implements the commands in the Image/Zoom submenu.
+ *  Zooming changes the canvas size and the window layout; it is done on the
+ *  Event Dispatch Thread (EDT; the EventQueue thread). The methods wait until it is done,
+ *  so a macro or plugin sees the new magnification afterwards. Waiting for the image window
+ *  to be activated (waitUntilActivated) is done before, in the calling thread. */
 public class Zoom implements PlugIn {
 
 	public static void toSelection(ImagePlus imp) {
@@ -26,33 +30,39 @@ public class Zoom implements PlugIn {
 		zoom.setZoom(imp, magnification, x, y);
 	}
 	
-	public static void in(ImagePlus imp) {
-		ImageCanvas ic = imp.getCanvas();
+	public static void in(final ImagePlus imp) {
+		final ImageCanvas ic = imp.getCanvas();
 		if (ic==null) return;
 		waitUntilActivated(imp);
-		int x = ic.screenX(imp.getWidth()/2);
-		int y = ic.screenY(imp.getHeight()/2);
-		ic.zoomIn(x, y);
-		if (ic.getMagnification()<=1.0)
-			imp.repaintWindow();
+		Enqueuer.runAndWait(new Runnable() {public void run() {
+			int x = ic.screenX(imp.getWidth()/2);
+			int y = ic.screenY(imp.getHeight()/2);
+			ic.zoomIn(x, y);
+			if (ic.getMagnification()<=1.0)
+				imp.repaintWindow();
+		}});
 	}
 
-	public static void out(ImagePlus imp) {
-		ImageCanvas ic = imp.getCanvas();
+	public static void out(final ImagePlus imp) {
+		final ImageCanvas ic = imp.getCanvas();
 		if (ic==null) return;
 		waitUntilActivated(imp);
-		int x = ic.screenX(imp.getWidth()/2);
-		int y = ic.screenY(imp.getHeight()/2);
-		ic.zoomOut(x, y);
-		if (ic.getMagnification()<=1.0)
-			imp.repaintWindow();
+		Enqueuer.runAndWait(new Runnable() {public void run() {
+			int x = ic.screenX(imp.getWidth()/2);
+			int y = ic.screenY(imp.getHeight()/2);
+			ic.zoomOut(x, y);
+			if (ic.getMagnification()<=1.0)
+				imp.repaintWindow();
+		}});
 	}
 
 	public static void unzoom(ImagePlus imp) {
-		ImageCanvas ic = imp.getCanvas();
+		final ImageCanvas ic = imp.getCanvas();
 		if (ic!=null) {
 			waitUntilActivated(imp);
-			ic.unzoom();
+			Enqueuer.runAndWait(new Runnable() {public void run() {
+				ic.unzoom();
+			}});
 		}
 	}
 	
@@ -85,38 +95,41 @@ public class Zoom implements PlugIn {
 			IJ.noImage();
 			return;
 		}
-		ImageCanvas ic = imp.getCanvas();
+		final ImageCanvas ic = imp.getCanvas();
 		if (ic==null) return;
 		if (ic instanceof PlotCanvas && !((PlotCanvas)ic).isFrozen()) {
 			((PlotCanvas)ic).zoom(arg);
 			return;
 		}
-		Point loc = ic.getCursorLoc();
-		if (!ic.cursorOverImage()) {
-			Rectangle srcRect = ic.getSrcRect();
-			loc.x = srcRect.x + srcRect.width/2;
-			loc.y = srcRect.y + srcRect.height/2;
-		}
-		int x = ic.screenX(loc.x);
-		int y = ic.screenY(loc.y);
-    	if (arg.equals("in")) {
+		final ImagePlus fImp = imp;
+    	if (arg.equals("in") || arg.equals("out")) {
     		waitUntilActivated(imp);
-			ic.zoomIn(x, y);
-			if (ic.getMagnification()<=1.0)
-				imp.repaintWindow();
-			Recorder.recordCall("Zoom.in(imp);");
-    	} else if (arg.equals("out")) {
-    		waitUntilActivated(imp);
-			ic.zoomOut(x, y);
-			if (ic.getMagnification()<1.0)
-				imp.repaintWindow();
-			Recorder.recordCall("Zoom.out(imp);");
+			final boolean in = arg.equals("in");
+			Enqueuer.runAndWait(new Runnable() {public void run() {
+				Point loc = ic.getCursorLoc();  // zoom at the cursor if it is over the image
+				if (!ic.cursorOverImage()) {
+					Rectangle srcRect = ic.getSrcRect();
+					loc.x = srcRect.x + srcRect.width/2;
+					loc.y = srcRect.y + srcRect.height/2;
+				}
+				int x = ic.screenX(loc.x);
+				int y = ic.screenY(loc.y);
+				if (in)
+					ic.zoomIn(x, y);
+				else
+					ic.zoomOut(x, y);
+				if (in ? ic.getMagnification()<=1.0 : ic.getMagnification()<1.0)
+					fImp.repaintWindow();
+			}});
+			Recorder.recordCall(in ? "Zoom.in(imp);" : "Zoom.out(imp);");
     	} else if (arg.equals("orig")) {
 			unzoom(imp);
 			Recorder.recordCall("Zoom.unzoom(imp);");
     	} else if (arg.equals("100%")) {
     	    waitUntilActivated(imp);
-    		ic.zoom100Percent();
+			Enqueuer.runAndWait(new Runnable() {public void run() {
+				ic.zoom100Percent();
+			}});
 		} else if (arg.equals("to")) {
 			zoomToSelection(imp, ic);
 			Recorder.recordCall("Zoom.toSelection(imp);");
@@ -129,8 +142,15 @@ public class Zoom implements PlugIn {
 			scaleToFit(imp);
 	}
 		
-	void zoomToSelection(ImagePlus imp, ImageCanvas ic) {
+	void zoomToSelection(final ImagePlus imp, final ImageCanvas ic) {
 		waitUntilActivated(imp);
+		Enqueuer.runAndWait(new Runnable() {public void run() {
+			zoomToSelection2(imp, ic);
+		}});
+	}
+
+	/** Called on the EDT */
+	private void zoomToSelection2(ImagePlus imp, ImageCanvas ic) {
 		Roi roi = imp.getRoi();
 		ic.unzoom();
 		if (roi==null) return;
@@ -153,9 +173,9 @@ public class Zoom implements PlugIn {
 	
 	/** Based on Albert Cardona's ZoomExact plugin:
 		http://albert.rierol.net/software.html */
-	void setZoom(ImagePlus imp, double mag, int x, int y) {
+	void setZoom(final ImagePlus imp, double mag, int x, int y) {
 		waitUntilActivated(imp);
-		ImageCanvas ic = imp.getCanvas();
+		final ImageCanvas ic = imp.getCanvas();
 		if (ic==null)
 			return;
 		int width = imp.getWidth();
@@ -207,7 +227,25 @@ public class Zoom implements PlugIn {
 		if (x<0) x=0;
 		if (y<0) y=0;
 		String options = IJ.macroRunning()?Macro.getOptions():null;
-		boolean legacyMacro = areaSelection && options!=null && options.contains("x=") && !options.contains("width=");
+		final boolean legacyMacro = areaSelection && options!=null && options.contains("x=") && !options.contains("width=");
+		final double mag2 = mag;
+		final int x2 = x, y2 = y, srcWidth2 = srcWidth, srcHeight2 = srcHeight;
+		final boolean areaSelection2 = areaSelection;
+		final Rectangle srcRect2 = srcRect;
+		final Roi roi2 = roi;
+		Enqueuer.runAndWait(new Runnable() {public void run() {
+			setZoom2(imp, ic, mag2, x2, y2, srcWidth2, srcHeight2, srcRect2, roi2, areaSelection2, legacyMacro);
+		}});
+		IJ.wait(100);
+	}
+
+	/** The part of setZoom that modifies the canvas and window; called on the EDT */
+	private void setZoom2(ImagePlus imp, ImageCanvas ic, double mag, int x, int y, int srcWidth, int srcHeight,
+			Rectangle srcRect, Roi roi, boolean areaSelection, boolean legacyMacro) {
+		int width = imp.getWidth();
+		int height = imp.getHeight();
+		ImageWindow win = imp.getWindow();
+		if (win==null) return;
 		Rectangle bounds = GUI.getMaxWindowBounds(win);
 		boolean smallImage = mag>1.0 && width*mag<bounds.width && height*mag<bounds.height;
 		if ((areaSelection||smallImage||srcWidth!=srcRect.width||srcHeight!=srcRect.height) && !legacyMacro) {
@@ -253,23 +291,23 @@ public class Zoom implements PlugIn {
 			win.pack();
 		}
 		ic.repaint();
-		IJ.wait(100);
 	}
 	
 	private void scaleToFit(ImagePlus imp) {
 		waitUntilActivated(imp);
-		ImageCanvas ic = imp.getCanvas();
+		final ImageCanvas ic = imp.getCanvas();
 		if (ic==null)
 			return;
-		if (ic.getScaleToFit()) {
-			ic.setScaleToFit(false);
-			ic.unzoom();
-			IJ.showStatus("Exiting scale to fit mode (resize with 'alt' key to scale to fit)");
-		} else {
-			ic.setScaleToFit(true);
-			ic.fitToWindow();
-			IJ.showStatus("Resize window to scale (use 'alt' key as shortcut)");
-		}
+		final boolean scaleToFit = !ic.getScaleToFit();
+		Enqueuer.runAndWait(new Runnable() {public void run() {
+			ic.setScaleToFit(scaleToFit);
+			if (scaleToFit)
+				ic.fitToWindow();
+			else
+				ic.unzoom();
+		}});
+		IJ.showStatus(scaleToFit ? "Resize window to scale (use 'alt' key as shortcut)" :
+				"Exiting scale to fit mode (resize with 'alt' key to scale to fit)");
 	}
 	
 }

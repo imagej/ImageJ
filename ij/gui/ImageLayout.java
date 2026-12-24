@@ -84,7 +84,8 @@ public class ImageLayout implements LayoutManager {
 		d = target.getSize();
 		int preferredImageWidth = d.width - (insets.left + insets.right + hgap*2);
 		int preferredImageHeight = d.height - (insets.top + insets.bottom + vgap*2 + extraHeight);
-		ic.resizeCanvas(preferredImageWidth, preferredImageHeight);
+		if (!(target instanceof ImageWindow) || ((ImageWindow)target).canResizeCanvas())
+			ic.resizeCanvas(preferredImageWidth, preferredImageHeight); //not while the window manager may resize the window when displaying
 		int maxwidth = d.width - (insets.left + insets.right + hgap*2);
 		int maxheight = d.height - (insets.top + insets.bottom + vgap*2);
 		Dimension psize = preferredLayoutSize(target);

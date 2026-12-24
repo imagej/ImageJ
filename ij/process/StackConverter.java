@@ -215,7 +215,7 @@ public class StackConverter {
 			imp.resetDisplayRange();
 			imp.updateAndDraw();
 		}
-		if (imp.isHyperStack() && luts!=null)
+		if (imp.isComposite() && luts!=null)
 			((CompositeImage)imp).setLuts(luts);
 		else if (!cal.calibrated())
 			imp.setDisplayRange(min, max);

@@ -69,12 +69,14 @@ public class HistogramWindow extends ImageWindow implements Measurements, Action
 		row3=plot.row3; row4=plot.row4; row5=plot.row5;
 		if (list==null)
 			setup(srcImp);
+		showIfNotVisible();
 	}
 
 	/** Displays a histogram using the title "Histogram of ImageName". */
 	public HistogramWindow(ImagePlus imp) {
 		super(NewImage.createRGBImage("Histogram of "+imp.getShortTitle(), WIN_WIDTH, WIN_HEIGHT, 1, NewImage.FILL_WHITE));
 		showHistogram(imp, 256, 0.0, 0.0);
+		showIfNotVisible();
 	}
 
 	/** Displays a histogram using the specified title and number of bins. 
@@ -82,6 +84,7 @@ public class HistogramWindow extends ImageWindow implements Measurements, Action
 	public HistogramWindow(String title, ImagePlus imp, int bins) {
 		super(NewImage.createRGBImage(title, WIN_WIDTH, WIN_HEIGHT, 1, NewImage.FILL_WHITE));
 		showHistogram(imp, bins, 0.0, 0.0);
+		showIfNotVisible();
 	}
 
 	/** Displays a histogram using the specified title, number of bins and histogram range.
@@ -90,6 +93,7 @@ public class HistogramWindow extends ImageWindow implements Measurements, Action
 	public HistogramWindow(String title, ImagePlus imp, int bins, double histMin, double histMax) {
 		super(NewImage.createRGBImage(title, WIN_WIDTH, WIN_HEIGHT, 1, NewImage.FILL_WHITE));
 		showHistogram(imp, bins, histMin, histMax);
+		showIfNotVisible();
 	}
 
 	/** Displays a histogram using the specified title, number of bins, histogram range and yMax. */
@@ -97,6 +101,7 @@ public class HistogramWindow extends ImageWindow implements Measurements, Action
 		super(NewImage.createRGBImage(title, WIN_WIDTH, WIN_HEIGHT, 1, NewImage.FILL_WHITE));
 		this.yMax = yMax;
 		showHistogram(imp, bins, histMin, histMax);
+		showIfNotVisible();
 	}
 
 	/** Displays a histogram using the specified title and ImageStatistics. */
@@ -104,6 +109,7 @@ public class HistogramWindow extends ImageWindow implements Measurements, Action
 		super(NewImage.createRGBImage(title, WIN_WIDTH, WIN_HEIGHT, 1, NewImage.FILL_WHITE));
 		this.yMax = stats.histYMax;
 		showHistogram(imp, stats);
+		showIfNotVisible();
 	}
 
 	/** Draws the histogram using the specified title and number of bins.
@@ -219,13 +225,11 @@ public class HistogramWindow extends ImageWindow implements Measurements, Action
 		}
 		value = new Label(" ");
 		count = new Label(" ");
+		for (Component c : buttons.getComponents())
+			c.addKeyListener(ij);   // keyboard shortcuts also work when a button has the focus (ij==null is ignored)
 		add(buttons);
 		GUI.scale(buttons);
 		pack();
-		//if (IJ.isMacOSX() && IJ.isJava18()) {
-		//	IJ.wait(50);
-		//	pack();
-		//}
     }
     
 	public void setup() {
@@ -289,6 +293,8 @@ public class HistogramWindow extends ImageWindow implements Measurements, Action
        
 	void drawAlignedColorBar(ImagePlus imp, double xMin, double xMax, ImageProcessor ip, int x, int y, int width, int height) {
 		ImageProcessor ipSource = imp.getProcessor();
+		if (ipSource==null)
+			return;                 // source image closed in the meanwhile (live mode)
 		float[] pixels = null;
 		ImageProcessor ipRamp = null;
 		if (rgbMode>=INTENSITY1) {
@@ -601,10 +607,11 @@ public class HistogramWindow extends ImageWindow implements Measurements, Action
 	// the background thread for live plotting.
 	public void run() {
 		while (true) {
+			ImagePlus srcImp = this.srcImp;  // local copy: may become null (imageClosed) in another thread
 			if (doUpdate && srcImp!=null) {
 				if (srcImp.getRoi()!=null)
 					IJ.wait(50);	//delay to make sure the roi has been updated
-				if (srcImp!=null) {
+				if (srcImp.getProcessor()!=null) {  // not closed in the meanwhile
 					if (srcImp.getBitDepth()==16 && ImagePlus.getDefault16bitRange()!=0)
 						showHistogram(srcImp, 256, 0, Math.pow(2,ImagePlus.getDefault16bitRange())-1);
 					else
@@ -629,11 +636,7 @@ public class HistogramWindow extends ImageWindow implements Measurements, Action
 			return;
 		ImagePlus.addImageListener(this);
 		Roi.addRoiListener(this);
-		if (live!=null) {
-			Font font = live.getFont();
-			live.setFont(new Font(font.getName(), Font.BOLD, font.getSize()));
-			live.setForeground(Color.red);
-		}
+		Enqueuer.setBoldRed(live, true);   // 'Live' button: live mode
 	}
 	
 	private void removeListeners() {
@@ -641,11 +644,13 @@ public class HistogramWindow extends ImageWindow implements Measurements, Action
 			return;
 		ImagePlus.removeImageListener(this);
 		Roi.removeRoiListener(this);
-		if (live!=null) {
-			Font font = live.getFont();
-			live.setFont(new Font(font.getName(), Font.PLAIN, font.getSize()));
-			live.setForeground(Color.black);
-		}
+		Enqueuer.setBoldRed(live, false);  // may be called from any thread (e.g. imageClosed)
 	}
 	
+
+	/** This class adds components and calls showIfNotVisible() when complete */
+	protected boolean shownBySubclass() {
+		return true;
+	}
+
 }

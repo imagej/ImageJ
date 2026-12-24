@@ -19,6 +19,7 @@ public class WaitForUserDialog extends Dialog implements ActionListener, KeyList
 	protected MultiLineLabel label;
 	static protected int xloc=-1, yloc=-1;
 	private boolean escPressed;
+	private boolean closed;   // synchronized on 'this'
 	
 	public WaitForUserDialog(String title, String text) {
 		super(IJ.getInstance(), title, false);
@@ -68,22 +69,43 @@ public class WaitForUserDialog extends Dialog implements ActionListener, KeyList
 		this("Action Required", text);
 	}
 
+	/** Shows the dialog and waits until the user has closed it.
+	 *  Must not be called on the Event Dispatch Thread (EDT; the EventQueue thread). */
 	public void show() {
-		super.show();
 		if (EventQueue.isDispatchThread())
 			throw new RuntimeException("To avoid a deadlock, WaitForUserDialog must not be called from the Event Queue");
+		ij.WindowManager.setProgramWindow(null);  // the user may select another image while we wait
+		Enqueuer.runLater(new Runnable() {public void run() {
+			synchronized(WaitForUserDialog.this) {
+				if (closed) return;              // closed before it was shown
+			}
+			WaitForUserDialog.super.show();      // not setVisible, which would call this method
+		}});
+		boolean interrupted = false;
 		synchronized(this) {  //wait for OK
-			try {wait();}
-			catch(InterruptedException e) {return;}
+			try {
+				while (!closed)        // 'closed' also catches a 'close' before we wait
+					wait();
+			} catch(InterruptedException e) {
+				interrupted = true;
+			}
 		}
+		if (interrupted)
+			close();                   // e.g. macro aborted: remove the dialog
 	}
-	
-    public void close() {
-        synchronized(this) { notify(); }
-        xloc = getLocation().x;
-        yloc = getLocation().y;
-		dispose();
-    }
+
+	/** Closes the dialog; the thread waiting in 'show' continues. May be called from any thread. */
+	public void close() {
+		synchronized(this) {
+			closed = true;
+			notify();
+		}
+		xloc = getLocation().x;
+		yloc = getLocation().y;
+		Enqueuer.runLater(new Runnable() {public void run() {
+			dispose();
+		}});
+	}
 
 	public void actionPerformed(ActionEvent e) {
 		String s = e.getActionCommand();

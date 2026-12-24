@@ -62,7 +62,13 @@ public class ControlPanel implements PlugIn {
 
 	/** Creates a panel with the hierarchical tree structure of ImageJ's commands. */
 	public void run(String arg) {
-		load();
+		// Swing components must be created and modified on the Event Dispatch Thread (EDT; the EventQueue thread)
+		if (EventQueue.isDispatchThread())
+			load();
+		else
+			Enqueuer.runAndWait(new Runnable() {public void run() {
+				load();
+			}}, Enqueuer.WAIT_TIMEOUT);   // wait (max. 2 s) until shown
 	}
 
 

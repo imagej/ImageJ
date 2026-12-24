@@ -3,6 +3,7 @@ import ij.*;
 import ij.Prefs;
 import java.awt.*;
 import javax.swing.*;
+import ij.gui.Enqueuer;
 
 /**
 This class contains static methods that use the Java 2 API. They are isolated 
@@ -46,7 +47,7 @@ public class Java2 {
 		if (!IJ.isWindows())
 			return;
 		try {
-			UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
+			setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
 		} catch(Throwable t) {}
 	}
 
@@ -54,8 +55,24 @@ public class Java2 {
 	public static void setLookAndFeel(LookAndFeel newLookAndFeel) {
 		if (!IJ.isWindows() || newLookAndFeel==null)
 			return;
+		setLookAndFeel((Object)newLookAndFeel);
+	}
+
+	/** Sets the Swing look and feel (a LookAndFeel or its class name). The look and feel
+	 *  is global Swing state used for painting; thus it is set on the Event Dispatch Thread
+	 *  (EDT; the EventQueue thread). If called from another thread, waits for the EDT. */
+	private static void setLookAndFeel(final Object lookAndFeel) {
+		if (!EventQueue.isDispatchThread()) {
+			Enqueuer.runAndWait(new Runnable() {public void run() {
+				setLookAndFeel(lookAndFeel);
+			}});
+			return;
+		}
 		try {
-			UIManager.setLookAndFeel(newLookAndFeel);
+			if (lookAndFeel instanceof LookAndFeel)
+				UIManager.setLookAndFeel((LookAndFeel)lookAndFeel);
+			else
+				UIManager.setLookAndFeel((String)lookAndFeel);
 		} catch(Throwable t) {}
 	}
 	

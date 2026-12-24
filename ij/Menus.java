@@ -4,6 +4,7 @@ import ij.util.*;
 import ij.gui.ImageWindow;
 import ij.plugin.MacroInstaller;
 import ij.gui.Toolbar;
+import ij.gui.Enqueuer;
 import ij.macro.Interpreter;
 import java.awt.*;
 import java.awt.image.*;
@@ -83,7 +84,7 @@ public class Menus {
 	private static Font cachedFont;
 
 	static boolean jnlp; // true when using Java WebStart
-	public static int setMenuBarCount;
+	public static int setMenuBarCount;	// Mac: number of times the ImageJ menu bar was transferred between ImageJ and an ImageWindow
 		
 	Menus(ImageJ ijInstance, Applet appletInstance) {
 		ij = ijInstance;
@@ -1248,75 +1249,61 @@ public class Menus {
 		
 	static final int RGB_STACK=10, HSB_STACK=11, LAB_STACK=12, HSB32_STACK=13;
 	
-	/** Updates the Image/Type and Window menus. */
+	/** Updates the Image/Type and Window menus.
+	 *  May be called from any thread; the menus are updated on the
+	 *  Event Dispatch Thread (EDT; the EventQueue thread), i.e., possibly later. */
 	public static void updateMenus() {
 		if (ij==null) return;
-		gray8Item.setState(false);
-		gray16Item.setState(false);
-		gray32Item.setState(false);
-		color256Item.setState(false);
-		colorRGBItem.setState(false);
-		RGBStackItem.setState(false);
-		HSBStackItem.setState(false);
-		LabStackItem.setState(false);
-		HSB32Item.setState(false);
+		int type = -1;                      // -1: no image
+		int currentIndex = -1;
 		ImagePlus imp = WindowManager.getCurrentImage();
-		if (imp==null)
-			return;
-    	int type = imp.getType();
-     	if (imp.getStackSize()>1) {
-    		ImageStack stack = imp.getStack();
-    		if (stack.isRGB())
-    			type = RGB_STACK;
-    		else if (stack.isHSB())
-    			type = HSB_STACK;
-    		else if (stack.isLab())
-    			type = LAB_STACK;
-    		else if (stack.isHSB32())
-    			type = HSB32_STACK;
-    	}
-    	switch (type) {
-    		case ImagePlus.GRAY8:
-				gray8Item.setState(true);
-				break;
-     		case ImagePlus.GRAY16:
-				gray16Item.setState(true);
-				break;
-     		case ImagePlus.GRAY32:
-				gray32Item.setState(true);
-				break;
-   			case ImagePlus.COLOR_256:
-				color256Item.setState(true);
-				break;
-    		case ImagePlus.COLOR_RGB:
-				colorRGBItem.setState(true);
-				break;
-    		case RGB_STACK:
-				RGBStackItem.setState(true);
-				break;
-    		case HSB_STACK:
-				HSBStackItem.setState(true);
-				break;
-    		case LAB_STACK:
-				LabStackItem.setState(true);
-				break;
-    		case HSB32_STACK:
-				HSB32Item.setState(true);
-				break;
+		if (imp!=null) {
+			type = imp.getType();
+			if (imp.getStackSize()>1) {
+				ImageStack stack = imp.getStack();
+				if (stack.isRGB())
+					type = RGB_STACK;
+				else if (stack.isHSB())
+					type = HSB_STACK;
+				else if (stack.isLab())
+					type = LAB_STACK;
+				else if (stack.isHSB32())
+					type = HSB32_STACK;
+			}
+			currentIndex = WindowManager.getCurrentIndex();
 		}
-		
-    	//update Window menu
-    	int nItems = window.getItemCount();
-    	int start = WINDOW_MENU_ITEMS + windowMenuItems2;
-    	int index = start + WindowManager.getCurrentIndex();
-    	try {  // workaround for Linux/Java 5.0/bug
+		final int type2 = type, currentIndex2 = currentIndex;
+		Enqueuer.runLater(new Runnable() {public void run() {
+			updateMenusOnEDT(type2, currentIndex2);
+		}});
+	}
+
+	/** Sets the check marks of the Image/Type menu for the image type (-1 for no image)
+	 *  and of the Window menu for the image window with the given index (in the WindowManager's list) */
+	private static void updateMenusOnEDT(int type, int currentIndex) {
+		gray8Item.setState(type==ImagePlus.GRAY8);
+		gray16Item.setState(type==ImagePlus.GRAY16);
+		gray32Item.setState(type==ImagePlus.GRAY32);
+		color256Item.setState(type==ImagePlus.COLOR_256);
+		colorRGBItem.setState(type==ImagePlus.COLOR_RGB);
+		RGBStackItem.setState(type==RGB_STACK);
+		HSBStackItem.setState(type==HSB_STACK);
+		LabStackItem.setState(type==LAB_STACK);
+		HSB32Item.setState(type==HSB32_STACK);
+		if (type<0)
+			return;
+		//update Window menu
+		int nItems = window.getItemCount();
+		int start = WINDOW_MENU_ITEMS + windowMenuItems2;
+		int index = start + currentIndex;
+		try {  // workaround for Linux/Java 5.0/bug
 			for (int i=start; i<nItems; i++) {
 				CheckboxMenuItem item = (CheckboxMenuItem)window.getItem(i);
 				item.setState(i==index);
 			}
 		} catch (Exception e) {}
 	}
-	
+
 	static boolean isColorLut(ImagePlus imp) {
 		ImageProcessor ip = imp.getProcessor();
     	IndexColorModel cm = (IndexColorModel)ip.getColorModel();
@@ -1377,54 +1364,68 @@ public class Menus {
 		return macroShortcuts;
 	}
         
+	/* The Window menu is modified on the Event Dispatch Thread (EDT; the EventQueue thread),
+	 * possibly later. Since the event queue keeps the sequence, the indices of removeWindowMenuItem
+	 * (from the WindowManager's lists at the time of the call) fit the menu at the time of removal. */
+
 	/** Inserts one item (a non-image window) into the Window menu. */
 	static synchronized void insertWindowMenuItem(Window win) {
 		if (ij==null || win==null)
 			return;
-		String title = win instanceof Frame?((Frame)win).getTitle():((Dialog)win).getTitle();
-		CheckboxMenuItem item = new CheckboxMenuItem(title);
-		item.addItemListener(ij);
-		int index = WINDOW_MENU_ITEMS+windowMenuItems2;
-		if (windowMenuItems2>=2)
-			index--;
-		window.insert(item, index);
-		windowMenuItems2++;
-		if (windowMenuItems2==1) {
-			window.insertSeparator(WINDOW_MENU_ITEMS+windowMenuItems2);
+		final String title = win instanceof Frame?((Frame)win).getTitle():((Dialog)win).getTitle();
+		Enqueuer.runLater(new Runnable() {public void run() {
+			CheckboxMenuItem item = new CheckboxMenuItem(title);
+			item.addItemListener(ij);
+			int index = WINDOW_MENU_ITEMS+windowMenuItems2;
+			if (windowMenuItems2>=2)
+				index--;
+			window.insert(item, index);
 			windowMenuItems2++;
-		}
+			if (windowMenuItems2==1) {
+				window.insertSeparator(WINDOW_MENU_ITEMS+windowMenuItems2);
+				windowMenuItems2++;
+			}
+		}});
 	}
 
-	/** Adds one image to the end of the Window menu. */
-	static synchronized void addWindowMenuItem(ImagePlus imp) {
+	/** Adds one image to the end of the Window menu. May be called from any thread;
+	 *  done on the EDT, i.e., possibly later (therefore not synchronized).
+	 *  NB: Fiji's ij1-patcher expects (and modifies) the window.add call in this method. */
+	static void addWindowMenuItem(final ImagePlus imp) {
 		if (ij==null)
 			return;
-		String name = imp.getTitle();
-		String size = ImageWindow.getImageSize(imp);
-		CheckboxMenuItem item = new CheckboxMenuItem(name+" "+size);
-		item.setActionCommand("" + imp.getID());
+		if (!EventQueue.isDispatchThread()) {
+			Enqueuer.runLater(new Runnable() {public void run() {
+				addWindowMenuItem(imp);
+			}});
+			return;
+		}
+		CheckboxMenuItem item = new CheckboxMenuItem(imp.getTitle()+" "+ImageWindow.getImageSize(imp));
+		item.setActionCommand(""+imp.getID());
 		window.add(item);
 		fixFontSize(item);
 		item.addItemListener(ij);
 	}
-	
+
 	/** Removes the specified item from the Window menu. */
-	static synchronized void removeWindowMenuItem(int index) {
+	static synchronized void removeWindowMenuItem(final int index) {
 		//IJ.log("removeWindowMenuItem: "+index+" "+windowMenuItems2+" "+window.getItemCount());
 		if (ij==null)
 			return;
-		try {
-			if (index>=0 && index<window.getItemCount()) {
-				window.remove(WINDOW_MENU_ITEMS+index);
-				if (index<windowMenuItems2) {
-					windowMenuItems2--;
-					if (windowMenuItems2==1) {
-						window.remove(WINDOW_MENU_ITEMS);
-						windowMenuItems2 = 0;
+		Enqueuer.runLater(new Runnable() {public void run() {
+			try {
+				if (index>=0 && index<window.getItemCount()) {
+					window.remove(WINDOW_MENU_ITEMS+index);
+					if (index<windowMenuItems2) {
+						windowMenuItems2--;
+						if (windowMenuItems2==1) {
+							window.remove(WINDOW_MENU_ITEMS);
+							windowMenuItems2 = 0;
+						}
 					}
 				}
-			}
-		} catch (Exception e) {}
+			} catch (Exception e) {}
+		}});
 	}
 
 	/** Changes the name of an item in the Window menu. */
@@ -1432,49 +1433,53 @@ public class Menus {
 		updateWindowMenuItem(null, oldLabel, newLabel);
 	}
 
-	/** Changes the name of an item in the Window menu. */
-	public static synchronized void updateWindowMenuItem(ImagePlus imp, String oldLabel, String newLabel) {
+	/** Changes the name of an item in the Window menu.
+	 *  May be called from any thread; done on the EDT, i.e., possibly later. */
+	public static synchronized void updateWindowMenuItem(ImagePlus imp, final String oldLabel, final String newLabel) {
 		if (oldLabel==null || newLabel==null)
 			return;
-		int first = WINDOW_MENU_ITEMS;
-		int count = window.getItemCount();
-		try {  // workaround for Linux/Java 5.0/bug
-			for (int i=first; i<count; i++) {
-				MenuItem item = window.getItem(i);
-				String label = item.getLabel();
-				String cmd = item.getActionCommand();
-				if (imp!=null) {  //remove size (e.g. " 24MB")
-					int index = label.lastIndexOf(" ");
-					if (index>-1)
-						label = label.substring(0, index);
+		final String id = imp==null ? null : ""+imp.getID();
+		final String size = imp==null ? "" : " " + ImageWindow.getImageSize(imp);
+		Enqueuer.runLater(new Runnable() {public void run() {
+			int first = WINDOW_MENU_ITEMS;
+			int count = window.getItemCount();
+			try {  // workaround for Linux/Java 5.0/bug
+				for (int i=first; i<count; i++) {
+					MenuItem item = window.getItem(i);
+					String label = item.getLabel();
+					String cmd = item.getActionCommand();
+					if (id!=null) {  //remove size (e.g. " 24MB")
+						int index = label.lastIndexOf(" ");
+						if (index>-1)
+							label = label.substring(0, index);
+					}
+					if (item!=null && label.equals(oldLabel) && (id==null||id.equals(cmd))) {
+						item.setLabel(newLabel+size);
+						return;
+					}
 				}
-				if (item!=null && label.equals(oldLabel) && (imp==null||(""+imp.getID()).equals(cmd))) {
-					String size = "";
-					if (imp!=null)
-						size =  " " + ImageWindow.getImageSize(imp);
-					item.setLabel(newLabel+size);
-					return;
-				}
-			}
-		} catch (Exception e) {}
+			} catch (Exception e) {}
+		}});
 	}
 	
 	/** Adds a file path to the beginning of the File/Open Recent submenu. */
-	public static synchronized void addOpenRecentItem(String path) {
+	public static synchronized void addOpenRecentItem(final String path) {
 		if (ij==null) return;
-		int count = openRecentMenu.getItemCount();
-		for (int i=0; i<count; ) {
-			if (openRecentMenu.getItem(i).getLabel().equals(path)) {
-				openRecentMenu.remove(i);
-				count--;
-			} else
-				i++;
-		}
-		if (count==MAX_OPEN_RECENT_ITEMS)
-			openRecentMenu.remove(MAX_OPEN_RECENT_ITEMS-1);
-		MenuItem item = new MenuItem(path);
-		openRecentMenu.insert(item, 0);
-		item.addActionListener(ij);
+		Enqueuer.runLater(new Runnable() {public void run() {
+			int count = openRecentMenu.getItemCount();
+			for (int i=0; i<count; ) {
+				if (openRecentMenu.getItem(i).getLabel().equals(path)) {
+					openRecentMenu.remove(i);
+					count--;
+				} else
+					i++;
+			}
+			if (count==MAX_OPEN_RECENT_ITEMS)
+				openRecentMenu.remove(MAX_OPEN_RECENT_ITEMS-1);
+			MenuItem item = new MenuItem(path);
+			openRecentMenu.insert(item, 0);
+			item.addActionListener(ij);
+		}});
 	}
 
 	public static PopupMenu getPopupMenu() {
@@ -1727,7 +1732,11 @@ public class Menus {
 		prefs.put(Prefs.MENU_SIZE, Integer.toString(fontSize));
 	}
 	
+	/** Rebuilds the menus (Help>Refresh Menus). Keeps the list of open windows in the
+	 *  Window menu and the File>Open Recent items (also those of this session, which are
+	 *  not saved in the preferences yet). */
 	public static void updateImageJMenus() {
+		final String[] recentPaths = getOpenRecentPaths();
 		jarFiles = macroFiles = null;
 		Menus m = new Menus(IJ.getInstance(), IJ.getApplet());
 		String err = m.addMenuBar();
@@ -1735,7 +1744,50 @@ public class Menus {
 		m.installStartupMacroSet();
 		IJ.resetClassLoader();
 		//IJ.runPlugIn("ij.plugin.ClassChecker", "");
+		Enqueuer.runLater(new Runnable() {public void run() {
+			restoreWindowMenuItems();
+			if (recentPaths!=null && openRecentMenu!=null) {
+				openRecentMenu.removeAll();
+				for (int i=0; i<recentPaths.length; i++) {
+					MenuItem item = new MenuItem(recentPaths[i]);
+					openRecentMenu.add(item);
+					item.addActionListener(ij);
+				}
+			}
+		}});
+		updateMenus();                      // check marks for the image type and current window
 		IJ.showStatus("Menus updated: "+m.nPlugins + " commands, " + m.nMacros + " macros");
+	}
+
+	/** Returns the paths in File>Open Recent, or null if there is no such menu */
+	private static String[] getOpenRecentPaths() {
+		final String[][] paths = new String[1][];
+		Enqueuer.runAndWait(new Runnable() {public void run() {
+			if (openRecentMenu==null) return;
+			paths[0] = new String[openRecentMenu.getItemCount()];
+			for (int i=0; i<paths[0].length; i++)
+				paths[0][i] = openRecentMenu.getItem(i).getLabel();
+		}});
+		return paths[0];
+	}
+
+	/** Adds the items for the open windows to the (new) Window menu, after removing
+	 *  any items below the fixed ones. Must be called on the EDT. */
+	private static void restoreWindowMenuItems() {
+		if (window==null) return;
+		while (window.getItemCount()>WINDOW_MENU_ITEMS)
+			window.remove(WINDOW_MENU_ITEMS);
+		windowMenuItems2 = 0;
+		Window[] nonImages = WindowManager.getAllNonImageWindows();
+		for (int i=0; i<nonImages.length; i++)
+			insertWindowMenuItem(nonImages[i]);  // on the EDT, done immediately
+		int[] ids = WindowManager.getIDList();
+		if (ids==null) return;
+		for (int i=0; i<ids.length; i++) {
+			ImagePlus imp = WindowManager.getImage(ids[i]);
+			if (imp!=null && imp.getWindow()!=null)  // not batch-mode images
+				addWindowMenuItem(imp);
+		}
 	}
 	
 	public static void updateFont() {

@@ -1,6 +1,8 @@
 package ij.gui;
 import ij.*;
 import java.awt.*;
+import java.awt.event.KeyAdapter;
+import java.awt.event.KeyEvent;
 import javax.swing.JComponent;
 import javax.swing.JList;
 import javax.swing.JTable;
@@ -265,7 +267,23 @@ public class GUI {
 		if (IJ.isWindows())
 			sb.setBackground(scrollbarBackground);
 	}
-	
+
+	/** Makes ctrl-A select all text of the TextArea or TextField. On Linux, the java.awt
+	 *  TextComponents do not support ctrl-A; on other operating systems, this method does nothing.
+	 *  Use it for TextAreas that can have more text than what fits into the visible area. */
+	public static void addSelectAllShortcut(final TextComponent tc) {
+		if (!IJ.isLinux())
+			return;
+		tc.addKeyListener(new KeyAdapter() {
+			public void keyPressed(KeyEvent e) {
+				if (e.getKeyCode()==KeyEvent.VK_A && (e.getModifiers()&Toolkit.getDefaultToolkit().getMenuShortcutKeyMask())!=0) {
+					tc.selectAll();
+					e.consume();
+				}
+			}
+		});
+	}
+
 	/** Returns a new NonBlockingGenericDialog with the given title,
 	 *  except when Java is running in headless mode, in which case
 	 *  a GenericDialog is be returned.

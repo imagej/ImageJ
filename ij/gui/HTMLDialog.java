@@ -35,7 +35,25 @@ public class HTMLDialog extends JDialog implements ActionListener, KeyListener, 
 		init(message);
 	}
 	
-	private void init(String message) {
+	/** Swing components must be created and modified on the Event Dispatch Thread
+	 *  (EDT; the EventQueue thread). Thus, the contents are created on the EDT.
+	 *  A non-modal dialog is also shown there; the constructor waits until it is shown (max. 2 s).
+	 *  A modal dialog is shown by the calling thread, which waits until it is closed. */
+	private void init(final String message) {
+		if (EventQueue.isDispatchThread())
+			init2(message);
+		else if (modal)
+			Enqueuer.runAndWait(new Runnable() {public void run() {
+				init2(message);
+			}});
+		else
+			Enqueuer.runAndWait(new Runnable() {public void run() {
+				init2(message);
+			}}, Enqueuer.WAIT_TIMEOUT);   // wait (max. 2 s) until shown
+		if (modal) show();
+	}
+
+	private void init2(String message) {
 		LookAndFeel saveLookAndFeel = Java2.getLookAndFeel();
 		Java2.setSystemLookAndFeel();
 		Container container = getContentPane();
@@ -90,7 +108,6 @@ public class HTMLDialog extends JDialog implements ActionListener, KeyListener, 
 				}
 			});
 		}
-		if (modal) show();
 		Java2.setLookAndFeel(saveLookAndFeel);
 	}
 

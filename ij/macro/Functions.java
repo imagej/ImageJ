@@ -3512,7 +3512,7 @@ public class Functions implements MacroConstants, Measurements {
 			if (win==null)
 				imp2.show();
 			else {
-				if (!win.isVisible()) win.show();
+				if (!win.isVisible()) Enqueuer.show(win);
 				imp2.updateAndDraw();
 			}
 			Roi roi = imp2.getRoi();
@@ -3529,17 +3529,36 @@ public class Functions implements MacroConstants, Measurements {
 			height = (int)getNextArg();
 		}
 		interp.getRightParen();
+		Window win = null;
 		if (width==0 && height==0) {
-			Window win = WindowManager.getActiveWindow();
+			win = WindowManager.getActiveWindow();
 			if (win!=null)
-				win.setLocation(x, y);
+				Enqueuer.setLocation(win, x, y);
 		} else {
 			ImagePlus imp = getImage();
-			ImageWindow win = imp.getWindow();
+			win = imp.getWindow();
 			if (win!=null)
-				win.setLocationAndSize(x, y, width, height);
+				((ImageWindow)win).setLocationAndSize(x, y, width, height);  // done on the EDT
+		}
+		if (win!=null)
+			waitForLocation(win, x, y);   // e.g. for getLocationAndSize
+	}
+
+	/** Waits until the operations queued for the Event Dispatch Thread (EDT; the EventQueue
+	 *  thread) are done and the window reports the new location; the window manager may
+	 *  report a previous location a few milliseconds later. Gives up after 100 ms
+	 *  (e.g., if the window manager does not allow the location). */
+	private static void waitForLocation(Window win, int x, int y) {
+		Enqueuer.waitForEventQueue();
+		long t0 = System.currentTimeMillis();
+		while (System.currentTimeMillis()-t0 < 100) {
+			Point loc = win.getLocation();
+			if (loc.x==x && loc.y==y)
+				return;
+			IJ.wait(2);
 		}
 	}
+
 
 	void setSlice() {
 		int n = (int)getArg();
@@ -3709,7 +3728,7 @@ public class Functions implements MacroConstants, Measurements {
 			if (isCommand)
 				handleEditorCommand(ed, s2);
 			else
-				ed.append(s2);
+				Enqueuer.append(ed.getTextArea(), s2);  // queued like the commands, to keep the sequence
 		} else {
 			TextWindow tw = (TextWindow)frame;
 			if (isCommand)
@@ -3723,14 +3742,17 @@ public class Functions implements MacroConstants, Measurements {
 	}
 
 	void handleEditorCommand(Editor ed, String s) {
+		final TextArea ta = ed.getTextArea();
 		if (s.startsWith("\\Update:")) {
-			TextArea ta = ed.getTextArea();
-			ta.setText(s.substring(8, s.length()));
-			ta.setEditable(false);
+			final String text = s.substring(8, s.length());
+			Enqueuer.runLater(new Runnable() {public void run() {
+				ta.setText(text);
+				ta.setEditable(false);
+			}});
 		} else if (s.equals("\\Close"))
 			ed.close();
 		else
-			ed.append(s);
+			Enqueuer.append(ta, s);
 	}
 
 	void handleTextWindowCommand(TextWindow tw, String s) {
@@ -4827,9 +4849,12 @@ public class Functions implements MacroConstants, Measurements {
 		boolean useExisting = frame instanceof Editor;
 		if (useExisting) {
 			ed = (Editor)frame;
-			TextArea ta = ed.getTextArea();
-			ta.selectAll();
-			ta.replaceRange(text, ta.getSelectionStart(), ta.getSelectionEnd());
+			final TextArea ta = ed.getTextArea();
+			final String text2 = text;
+			Enqueuer.runLater(new Runnable() {public void run() {
+				ta.selectAll();
+				ta.replaceRange(text2, ta.getSelectionStart(), ta.getSelectionEnd());
+			}});
 		} else {
 			ed = new Editor();
 			ed.setSize(350, 300);
@@ -7354,12 +7379,15 @@ public class Functions implements MacroConstants, Measurements {
 			ResultsTable rt = getResultsTable(title);
 			title = rt.getTitle();
 		}
-		Frame frame = WindowManager.getFrame(title);
+		final Frame frame = WindowManager.getFrame(title);
 		if (frame!=null) {
-			Point loc = frame.getLocation();
-			Dimension size = frame.getSize();
-			frame.setLocation(Double.isNaN(x)?loc.x:(int)x, Double.isNaN(y)?loc.y:(int)y);
-			frame.setSize(Double.isNaN(width)?size.width:(int)width, Double.isNaN(height)?size.height:(int)height);
+			final double x2=x, y2=y, width2=width, height2=height;
+			Enqueuer.runAndWait(new Runnable() {public void run() {  // wait, e.g. for getLocationAndSize
+				Point loc = frame.getLocation();
+				Dimension size = frame.getSize();
+				frame.setLocation(Double.isNaN(x2)?loc.x:(int)x2, Double.isNaN(y2)?loc.y:(int)y2);
+				frame.setSize(Double.isNaN(width2)?size.width:(int)width2, Double.isNaN(height2)?size.height:(int)height2);
+			}});
 		}
 		return null;
 	}
@@ -7484,7 +7512,7 @@ public class Functions implements MacroConstants, Measurements {
 			return;
 		Frame frame = WindowManager.getFrame(title);
 		if (frame!=null) {
-			frame.toFront();
+			Enqueuer.toFront(frame);
 			WindowManager.setWindow(frame);
 		}
 	}

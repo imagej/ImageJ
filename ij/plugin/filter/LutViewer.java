@@ -137,6 +137,12 @@ class LutWindow extends ImageWindow implements ActionListener {
 		super(imp, ic);
 		this.ip = ip;
 		addPanel();
+		showIfNotVisible();     // show only now, when the window is complete
+	}
+
+	/** We add the 'List' panel and show the window thereafter */
+	protected boolean shownBySubclass() {
+		return true;
 	}
 
 	void addPanel() {

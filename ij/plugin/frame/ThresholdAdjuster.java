@@ -67,7 +67,7 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 	boolean setButtonPressed;
 	boolean noReset = true;
 	boolean sixteenBit = false;
-	boolean enterPressed;
+	boolean textInputPending;   // Enter or focus lost (e.g. Tab) in minLabel/maxLabel: updateLabels must not overwrite the input before doSet reads it
 	boolean windowActivated;
 
 	public ThresholdAdjuster() {
@@ -294,7 +294,7 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 			minValue = minSlider.getValue();
 		else
 			maxValue = maxSlider.getValue();
-		enterPressed = false;
+		textInputPending = false;
 		notify();
 	}
 
@@ -314,8 +314,10 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 		notify();
 	}
 
+    /** Focus lost in minLabel or maxLabel (e.g., Tab or mouse click elsewhere): take the input, as with Enter */
     public synchronized void focusLost(FocusEvent e) {
         doSet = true;
+        textInputPending = true;
 		notify();
     }
 
@@ -333,7 +335,7 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 	public synchronized void keyPressed(KeyEvent e) {
 		if (e.getKeyCode() == KeyEvent.VK_ENTER) {
 			doSet = true;
-			enterPressed = true;
+			textInputPending = true;
 		} else if(e.getKeyCode() == KeyEvent.VK_DOWN) {
 			if (e.getSource()==minLabel) {
 				minSlider.setValue(minSlider.getValue() - 1);
@@ -449,8 +451,11 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 				imageWasUpdated || roiHashCode!=previousRoiHashCode) {
 			minThreshold = ip.getMinThreshold();
 			maxThreshold = ip.getMaxThreshold();
+			// A threshold is visible if the LUT differs from the original one. Not so for 16 and 32-bit images
+			// in B&W mode: there, the thresholded pixels are shown without a LUT change.
 			boolean isThreshold = minThreshold != ImageProcessor.NO_THRESHOLD
-					&& ip.getCurrentColorModel() != ip.getColorModel(); //does not work???
+					&& (ip.getCurrentColorModel() != ip.getColorModel()
+					|| (not8Bits && ip.getLutUpdateMode()==ImageProcessor.BLACK_AND_WHITE_LUT));
 			if (not8Bits && minMaxChange && (!noReset || mode==OVER_UNDER)) {
 				double max1 = ip.getMax();
 				if (!windowActivated)
@@ -636,21 +641,21 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 			int total = below + inside + above;
 			//IJ.log("<"+minThresholdInt+":"+below+" in:"+inside+"; >"+maxThresholdInt+":"+above+" sum="+total);
 			if (mode==OVER_UNDER)
-				percentiles.setText("below: "+IJ.d2s(100.*below/total)+" %,  above: "+IJ.d2s(100.*above/total)+" %");
+				Enqueuer.setText(percentiles, "below: "+IJ.d2s(100.*below/total)+" %,  above: "+IJ.d2s(100.*above/total)+" %");
 			else
-				percentiles.setText(IJ.d2s(100.*inside/total)+" %");
+				Enqueuer.setText(percentiles, IJ.d2s(100.*inside/total)+" %");
 		} else
-			percentiles.setText("");
+			Enqueuer.setText(percentiles, "");
 	}
 
 	void updateLabels(ImagePlus imp, ImageProcessor ip) {
-		if (minLabel==null || maxLabel==null || enterPressed)
+		if (minLabel==null || maxLabel==null || textInputPending)
 			return;
 		double min = ip.getMinThreshold();
 		double max = ip.getMaxThreshold();
 		if (min==ImageProcessor.NO_THRESHOLD) {
-			minLabel.setText("");
-			maxLabel.setText("");
+			Enqueuer.setText(minLabel, "");
+			Enqueuer.setText(maxLabel, "");
 		} else {
 			Calibration cal = imp.getCalibration();
 			boolean calibrated = cal.calibrated() && !rawValues.getState();
@@ -660,11 +665,11 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 			}
 			if ((((int)min==min && (int)max==max && Math.abs(min)<1e6 && Math.abs(max)<1e6)) ||
 					(ip instanceof ShortProcessor && (cal.isSigned16Bit() || !calibrated))) {
-				minLabel.setText(ResultsTable.d2s(min,0));
-				maxLabel.setText(ResultsTable.d2s(max,0));
+				Enqueuer.setText(minLabel, ResultsTable.d2s(min,0));
+				Enqueuer.setText(maxLabel, ResultsTable.d2s(max,0));
 			} else {
-				minLabel.setText(min==-1e30 ? "-1e30" : d2s(min));
-				maxLabel.setText(max== 1e30 ? "1e30" : d2s(max));
+				Enqueuer.setText(minLabel, min==-1e30 ? "-1e30" : d2s(min));
+				Enqueuer.setText(maxLabel, max== 1e30 ? "1e30" : d2s(max));
 			}
 		}
 	}
@@ -678,9 +683,10 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 		return Math.abs(x)>=1e6 ? IJ.d2s(x,-2) : ResultsTable.d2s(x,digits);  //the latter uses exp notation also for small x
 	}
 
+	/** Sets the sliders on the Event Dispatch Thread (EDT), possibly later */
 	void updateScrollBars() {
-		minSlider.setValue((int)minThreshold);
-		maxSlider.setValue((int)maxThreshold);
+		Enqueuer.setValue(minSlider, (int)minThreshold);
+		Enqueuer.setValue(maxSlider, (int)maxThreshold);
 	}
 
 	/** Restore image outside non-rectangular roi. */
@@ -699,16 +705,16 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 			if ((minThreshold+width)>255) {
 				minThreshold = 255-width;
 				maxThreshold = minThreshold+width;
-				minSlider.setValue((int)minThreshold);
+				Enqueuer.setValue(minSlider, (int)minThreshold);
 			}
-			maxSlider.setValue((int)maxThreshold);
+			Enqueuer.setValue(maxSlider, (int)maxThreshold);
 			scaleUpAndSet(ip, minThreshold, maxThreshold);
 			return;
 		}
 		minThreshold = value;
 		if (maxThreshold<minThreshold) {
 			maxThreshold = minThreshold;
-			maxSlider.setValue((int)maxThreshold);
+			Enqueuer.setValue(maxSlider, (int)maxThreshold);
 		}
 		scaleUpAndSet(ip, minThreshold, maxThreshold);
 	}
@@ -717,11 +723,11 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 		maxThreshold = cvalue;
 		if (minThreshold>maxThreshold) {
 			minThreshold = maxThreshold;
-			minSlider.setValue((int)minThreshold);
+			Enqueuer.setValue(minSlider, (int)minThreshold);
 		}
 		if (minThreshold < 0) {     //remove NO_THRESHOLD
 			minThreshold = 0;
-			minSlider.setValue((int)minThreshold);
+			Enqueuer.setValue(minSlider, (int)minThreshold);
 		}
 		scaleUpAndSet(ip, minThreshold, maxThreshold);
 		IJ.setKeyUp(KeyEvent.VK_ALT);
@@ -734,7 +740,7 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 		if (!noReset)
 			resetMinAndMax(ip);
 		ImageStatistics stats = plot.setHistogram(imp, entireStack(imp),rawValues.getState());
-		if (ip.getBitDepth()!=8 && entireStack(imp))
+		if (stats!=null && ip.getBitDepth()!=8 && entireStack(imp))
 			ip.setMinAndMax(stats.min, stats.max);
 		updateScrollBars();
 		if (IJ.recording()) {
@@ -776,7 +782,7 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 			level1 = Tools.parseDouble(minLabel.getText(), level1);
 			level2 = Tools.parseDouble(maxLabel.getText(), level2);
 		}
-		enterPressed = false;
+		textInputPending = false;
 		if (calibrated) {
 			level1 = cal.getRawValue(level1);
 			level2 = cal.getRawValue(level2);
@@ -822,8 +828,17 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 		}
 	}
 
+	/** Changes the display mode (Red, B&W, Over/Under). Uses the current threshold of the image:
+	 *  it may have been set by a macro or plugin (e.g. setAutoThreshold) after the last update. */
 	void changeState(ImagePlus imp, ImageProcessor ip) {
-		scaleUpAndSet(ip, minThreshold, maxThreshold);
+		double lower = ip.getMinThreshold();
+		if (lower!=ImageProcessor.NO_THRESHOLD) {
+			double upper = ip.getMaxThreshold();
+			minThreshold = scaleDown(ip, lower);
+			maxThreshold = scaleDown(ip, upper);
+			ip.setThreshold(lower, upper, lutColor);  // unscaled values, no rounding errors
+		} else
+			scaleUpAndSet(ip, minThreshold, maxThreshold);
 		updateScrollBars();
 	}
 
@@ -1006,7 +1021,7 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 			if (index>0)
 				method = method.substring(0,index);
 			if (instance!=null)
-				instance.methodChoice.select(method);
+				Enqueuer.select(instance.methodChoice, method);
 		}
 	}
 
@@ -1029,7 +1044,7 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 				return;
 			ta.setLutColor(mode);
 			ta.doStateChange = true;
-			ta.modeChoice.select(mode);
+			Enqueuer.select(ta.modeChoice, mode);  // queued: we hold the lock that the EDT may need
 			ta.notify();
 		}
 	}
@@ -1119,6 +1134,8 @@ class ThresholdPlot extends Canvas implements Measurements, MouseListener {
 		ip.setRoi(roi);
 		if (stats==null)
 			stats = ip.getStats();
+		if (stats==null || stats.histogram==null)
+			return null;		// e.g. the image has been closed in the meanwhile
 		if (IJ.debugMode) IJ.log("  stats: "+stats);
 		int maxCount2 = 0;  // number of pixels in 2nd-highest bin, used for y scale if mode is too high
 		histogram = stats.histogram;

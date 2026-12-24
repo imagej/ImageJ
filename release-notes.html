@@ -5,6 +5,52 @@
 </head>
 <body>
 
+<li> <u>1.54v1 23 December 2026</u>
+<ul>
+<li> Thanks to Michael Schmid and Claude, fixed numerous bugs:
+    <ul> 
+    <li> Reduced risk of deadlocks and freezes: windows, dialogs and their controls are now created and changed on the Event Dispatch Thread (EventQueue thread), also when a macro, script or plugin uses them. It uses the new ij.gui.Enqueuer class for changing windows and controls on the Event Dispatch Thread from any thread.
+    <li> Wand Tool options: the dialog is non-blocking. "Enable Thresholding" sets the threshold to the range used by the wand, so the thresholded area is the current wand selection (previously, an automatic threshold was used, unsuitable for some images). Unchecking it removes the threshold.
+    <li> Image>Color>Merge Channels with "Create composite": Grayscale images of different bit depth (8, 16, 32-bit) are accepted; they are converted to the highest bit depth, keeping the pixel values.
+    <li> Process>Find Maxima is up to ~2 times faster. NaN pixels are no longer reported as maxima. Also fixes bugs with "Above lower threshold". The prominence field has no needless decimals for uncalibrated 8-bit and 16-bit images. Also fixes a few bugs occurring when the MaximumFinder is called in plugins via its API.
+    <li> Filters processing stacks with several threads (e.g. Gaussian Blur, Median, Convolve, Process>Math, etc.) are faster if other programs keep CPU cores busy. (Better load sharing, each thread takes the next free slice, uses the ThreadPool)
+    <li> Editor: running a macro no longer marks the text as changed (no needless "Save changes?"). 
+    <li> Macros and scripts selecting or closing images (without batch mode) run faster, because they rarely wait for window activation any more. This also fixes a bug where, after a window was closed, a macro could work on (or close) the wrong image. 
+    <li> Threshold window: a value typed into the threshold fields is taken when leaving the field with Tab or a click (not only with Enter). In B&W mode, opening the window no longer removes the threshold of 16-bit and 32-bit images; changing the display mode keeps a threshold set by a macro. Fixed a rare exception. 
+    <li> Brightness&Contrast: the histogram of 16-bit and 32-bit images now uses the exact width of the plot, and the tick mark of the maximum is not drawn at the border if the maximum is outside. Fixes a bug that could in rare cases overwrite the display range set by a macro.
+    <li> Help>Refresh Menus keeps the open windows in the Window menu and the File>Open Recent items. 
+    <li> Ctrl-A selects all text in the Curve Fitter, the Macro Recorder and dialogs with text areas also under Linux
+    <li> Keyboard shortcuts also work when a button of a histogram window has the focus.
+    <li> Fixed bugs that could, in rare cases, give wrong results with preview (if a parameter changed while a slow preview was calculated or shortly before "OK")
+    <li> Fixed bugs of Process>Filters>Maximum, Minimum Top Hat, Median and Process>Noise>Remove Outliers occurring with 32-bit images containing NaN. Top Hat: Corrected the progress bar of and fixed a bug occurring when called by the API in plugins.
+    <li> Process>Filters>Gaussian Blur: a selection made while the dialog was open caused an exception with stacks, and pixels outside the selection were blurred. 
+    <li> Locked images (e.g. while a filter with a non-blocking dialog runs): changing the slice or channel with the Channels tool, Color Balance, the B&C "Set" dialog or the Orthogonal Views windows is no longer possible; ImageJ beeps and shows "Image is locked". This avoids data corruption by modifying the wrong slice. 
+    <li> An exception in a filter or its dialog no longer leaves the image locked
+    <li> Out-of-memory and some other errors in the background threads are reported (only once) instead of remaining unnoticed. 
+    <li> ROI Manager: reworked internally. Fixes possible deadlocks, exceptions and an inconsistent list when a macro or plugin uses the ROI Manager while the user works with it. 
+    <li> Image>Type>32-bit of a single-channel hyperstack (e.g. one channel duplicated from a hyperstack): fixed an exception; the display range is kept.
+    <li> Hyperstacks and composite images: while a command changed the stack (e.g. Rotate 90 Degrees), painting could permanently change the dimensions, e.g. channels became slices (rare). 
+    <li> Fixed a bug where text files were sometimes opened in a Results-table-like window instead of in the Editor (e.g., after alt-tab to another application).
+    <li> Fixed a bug when quitting with unsaved images: after "No" for some images and "Cancel" for another one, the closed images stayed visible and could not be closed any more. 
+    <li> Fixed a bug with non-blocking filter dialogs: when the image was closed, the plugin waited forever. 
+    <li> Fixed several rare exceptions when images or windows were closed while being painted or updated: painting 16-bit and RGB images, live histograms, live plots, live profiles of rectangles, the Pixel Inspector, "flash image" status messages and the Window menu. 
+    <li> Fixed a problem under Linux that could sometimes cause Image windows (mainly histogram windows) to show a cropped image canvas when opened. 
+    <li> Linux: the subtitle of image windows no longer looks bold after zooming.
+    <li> Fixed an exception that could occur in rare cases when tool buttons were changed by macros
+    <li> IJ.log("\Close") no longer opens a Log window to close it. 
+    <li> In batch mode, new StackWindow(imp) no longer displays the window. 
+    <li> Worked around a problem of Java 6 on MacOs that could cause ImageJ to lose its menus and keyboard shortcuts, after opening a macro or script in the Editor.
+    <li> Fixed bugs related to macros:
+    <ul> 
+        <li> In rare cases, waitForUser could hang forever if the dialog was closed very quickly;
+        <li> getLocationAndSize right after setLocation could return the old location; 
+        <li> a line width set by a macro could be reset by the Line Width window (rare); 
+        <li> waiting for a new window could end too early after a window was replaced (rare).
+    </ul>
+    </uL>
+</ul> 
+</ul>
+
 <li> <u>1.54u 22 December 2026</u>
 <ul>
 <li> Thanks to Gabriel Messaoudi, added custom LUT support for ROI group colors.
@@ -23,10 +69,10 @@
 <li> Thanks to Mustufa Merchant, added the
 <i>Plugins&gt;Utilities&gt;DICOM Metadata</i> command.
 The <i>Image&gt;Show Info</i> command displays the same
-DICOM metadata summary as this new command.
-<li> Added support for the ternary operato
+DICOM metadata summary.
+<li> Added support for the ternary operator
 (<i>condition?expression1:expression2</i>)
-to the macro language. DOC
+to the macro language.
 <li> Fixed bug where <i>Array.fourier()</i> returned an incorrect first value
 (<a href="https://github.com/imagej/ImageJ/issues/262">Github</a>).
 <li> Thanks to Michael Schmid, fixed bug where the multi-point 

@@ -66,15 +66,19 @@ public class ColorProcessor extends ImageProcessor {
 	}
 
 	Image createBufferedImage() {
-		if (rgbSampleModel==null)
-			rgbSampleModel = getRGBSampleModel();
-		if (rgbRaster==null) {
+		// local copies: setPixels or setColorModel in another thread may set the fields to null
+		SampleModel sampleModel = rgbSampleModel;
+		if (sampleModel==null)
+			rgbSampleModel = sampleModel = getRGBSampleModel();
+		WritableRaster raster = rgbRaster;
+		if (raster==null) {
 			DataBuffer dataBuffer = new DataBufferInt(pixels, width*height, 0);
-			rgbRaster = Raster.createWritableRaster(rgbSampleModel, dataBuffer, null);
+			rgbRaster = raster = Raster.createWritableRaster(sampleModel, dataBuffer, null);
 		}
+		BufferedImage image = this.image;
 		if (image==null) {
 			if (cm==null) createColorModel();
-			image = new BufferedImage(cm, rgbRaster, false, null);
+			this.image = image = new BufferedImage(cm, raster, false, null);
 		}
 		return image;
 	}
