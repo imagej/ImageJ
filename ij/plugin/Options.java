@@ -48,6 +48,8 @@ public class Options implements PlugIn {
 			gd.addCheckbox("Save window locations", !Prefs.doNotSaveWindowLocations);
 		gd.addCheckbox("Non-blocking filter dialogs", Prefs.nonBlockingFilterDialogs);
 		gd.addCheckbox("Debug mode", IJ.debugMode);
+		// Security option
+		gd.addCheckbox("Allow macro run() command (security risk if disabled)", Prefs.getBoolean(Prefs.ALLOW_RUN_COMMAND, true));
 		//gd.addCheckbox("Modern mode", Prefs.modernMode);
 		gd.addHelp(IJ.URL2+"/docs/menus/edit.html#misc");
 		gd.showDialog();
@@ -78,6 +80,7 @@ public class Options implements PlugIn {
 			Prefs.runSocketListener = gd.getNextBoolean();
 		Prefs.enhancedLineTool = gd.getNextBoolean();
 		Prefs.reverseNextPreviousOrder = gd.getNextBoolean();
+		Prefs.set(Prefs.ALLOW_RUN_COMMAND, gd.getNextBoolean());
 		if (IJ.isMacOSX())
 			Prefs.setIJMenuBar = !gd.getNextBoolean();
 		if (IJ.isLinux())

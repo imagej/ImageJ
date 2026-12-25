@@ -5182,6 +5182,13 @@ public class Functions implements MacroConstants, Measurements {
 	}
 
 	String exec() {
+		// Security check: verify run() command is allowed
+		if (!Prefs.getBoolean(Prefs.ALLOW_RUN_COMMAND, true)) {
+			IJ.log("Security: run() command is disabled in preferences");
+			interp.error("Security: run() command is disabled. Enable in Edit>Options>Misc.");
+			return "";
+		}
+		
 		String[] cmd;
 		StringBuffer sb = new StringBuffer(256);
 		String arg1 = getFirstString();
