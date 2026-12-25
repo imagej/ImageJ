@@ -47,9 +47,17 @@ public class FileSaver {
             name = imp.getTitle();
             directory = ofi.directory;
 			String path = directory+name;
-			File f = new File(path);
+			
+			// Validate the path before attempting to save
+			String validatedPath = PathValidator.validateWritePath(path, directory);
+			if (validatedPath == null) {
+				IJ.error("Save Error", "The file path is invalid or outside the allowed directory.");
+				return false;
+			}
+			
+			File f = new File(validatedPath);
 			if (f==null || !f.exists())
-				return saveAsTiff();
+				return saveAsTiff(validatedPath);
 			if (!IJ.isMacro()) {
 				GenericDialog gd = new GenericDialog("Save as TIFF");
 				gd.addMessage("\""+ofi.fileName+"\" already exists.\nDo you want to replace it?");
@@ -58,12 +66,12 @@ public class FileSaver {
 				if (gd.wasCanceled())
 					return false;
 			}
-			IJ.showStatus("Saving "+path);
+			IJ.showStatus("Saving "+validatedPath);
 			if (imp.getStackSize()>1) {
-				IJ.saveAs(imp, "tif", path);
+				IJ.saveAs(imp, "tif", validatedPath);
 				return true;
 			} else
-		    	return saveAsTiff(path);
+		    	return saveAsTiff(validatedPath);
 		} else
 			return saveAsTiff();
 	}
@@ -77,7 +85,15 @@ public class FileSaver {
 		directory = sd.getDirectory();
 		imp.startTiming();
 		String path = directory+name;
-		return path;
+		
+		// Validate the constructed path
+		String validatedPath = PathValidator.validateWritePath(path, directory);
+		if (validatedPath == null) {
+			IJ.error("Save Error", "The file path is invalid or outside the allowed directory.");
+			return null;
+		}
+		
+		return validatedPath;
 	}
 	
 	/** Saves the image or stack in TIFF format using a save file
