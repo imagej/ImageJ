@@ -128,7 +128,14 @@ public class Opener {
 						IJ.setKeyUp(KeyEvent.VK_ALT);
 						break;
 					}
-					File file = new File(path);
+					// Validate the path before opening
+					String validatedPath = PathValidator.validateReadPath(path);
+					if (validatedPath == null) {
+						IJ.error("Opener", "Invalid file path: " + path);
+						error = true;
+						break;
+					}
+					File file = new File(validatedPath);
 					int maxSize = 250000;
 					long size = file.length();
 					if (size>=28000) {
@@ -137,10 +144,10 @@ public class Opener {
 							maxSize = 60000;
 					}
 					if (size<maxSize) {
-						Editor ed = new Editor(path);
-						if (ed!=null) ed.open(getDir(path), getName(path));
+						Editor ed = new Editor(validatedPath);
+						if (ed!=null) ed.open(getDir(validatedPath), getName(validatedPath));
 					} else
-						new TextWindow(path,400,450);
+						new TextWindow(validatedPath,400,450);
 					break;
 				case OJJ:  // ObjectJ project
 					IJ.runPlugIn("ObjectJ_", path);
@@ -152,13 +159,15 @@ public class Opener {
 					IJ.runPlugIn("ij.plugin.Raw", path);
 					break;
 				case UNKNOWN:
-					File f = new File(path);
+					// Validate the path before checking if it exists
+					String validatedUnknownPath = PathValidator.validateReadPath(path);
+					File f = validatedUnknownPath != null ? new File(validatedUnknownPath) : new File(path);
 					String msg = (f.exists()) ?
 						"Format not supported or reader plugin not found:"
 						: "File not found:";					
 					if (path!=null) {
 						if (path.length()>64)
-							path = (new File(path)).getName();
+							path = validatedUnknownPath != null ? (new File(validatedUnknownPath)).getName() : (new File(path)).getName();
 						if (path.length()<=64)
 								msg += " \n"+path;
 					}
@@ -191,9 +200,13 @@ public class Opener {
 					fc.setTransferHandler(new DragAndDropHandler(fc));
 					File dir = null;
 					String sdir = OpenDialog.getDefaultDirectory();
-					if (sdir!=null)
-						dir = new File(sdir);
-					if (dir!=null)
+					if (sdir!=null) {
+						String validatedDir = PathValidator.validateReadPath(sdir);
+						if (validatedDir != null) {
+							dir = new File(validatedDir);
+						}
+					}
+					if (dir!=null && dir.exists() && dir.isDirectory())
 						fc.setCurrentDirectory(dir);
 					if (IJ.debugMode) IJ.log("Opener.openMultiple: "+sdir+" "+dir);
 					int returnVal = fc.showOpenDialog(IJ.getInstance());
@@ -204,7 +217,24 @@ public class Opener {
 						omFiles = new File[1];
 						omFiles[0] = fc.getSelectedFile();
 					}
-					omDirectory = fc.getCurrentDirectory().getPath()+File.separator;
+					
+					// Validate all selected files
+					java.util.List<File> validFiles = new java.util.ArrayList<File>();
+					for (File f : omFiles) {
+						String selectedPath = f.getAbsolutePath();
+						String validatedPath = PathValidator.validateReadPath(selectedPath);
+						if (validatedPath != null) {
+							validFiles.add(new File(validatedPath));
+						} else {
+							IJ.log("Warning: Skipping invalid file path: " + selectedPath);
+						}
+					}
+					omFiles = validFiles.toArray(new File[0]);
+					
+					if (omFiles.length > 0) {
+						omDirectory = omFiles[0].getParentFile() != null ? 
+							omFiles[0].getParentFile().getPath() + File.separator : "";
+					}
 				}
 			});
 		} catch (Exception e) {}
@@ -281,7 +311,8 @@ public class Opener {
 			else
 				path = (new File(path)).getAbsolutePath();
 		}
-		return path;
+		// Validate the constructed full path
+		return PathValidator.validateReadPath(path);
 	}
 	
 	public static boolean isFullPath(String path) {

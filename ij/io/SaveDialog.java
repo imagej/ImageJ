@@ -111,9 +111,13 @@ public class SaveDialog {
 		fc.setDragEnabled(true);
 		fc.setTransferHandler(new DragAndDropHandler(fc));
 		if (defaultDir!=null) {
-			File f = new File(defaultDir);
-			if (f!=null)
-				fc.setCurrentDirectory(f);
+			// Validate the default directory
+			String validatedDir = PathValidator.validateReadPath(defaultDir);
+			if (validatedDir != null) {
+				File f = new File(validatedDir);
+				if (f!=null && f.exists() && f.isDirectory())
+					fc.setCurrentDirectory(f);
+			}
 		}
 		if (defaultName!=null)
 			fc.setSelectedFile(new File(defaultName));
@@ -131,8 +135,19 @@ public class SaveDialog {
 		if (f==null)
 			Macro.abort();
 		else {
-			dir = fc.getCurrentDirectory().getPath()+File.separator;
-			name = fc.getName(f);
+			// Validate the selected file path
+			String selectedPath = f.getAbsolutePath();
+			String validatedPath = PathValidator.validateWritePath(selectedPath, defaultDir);
+			if (validatedPath == null) {
+				IJ.error("Invalid path", "The selected file path is invalid or outside the allowed directory.");
+				Macro.abort();
+				return;
+			}
+			
+			File validatedFile = new File(validatedPath);
+			dir = validatedFile.getParentFile() != null ? 
+				validatedFile.getParentFile().getPath() + File.separator : "";
+			name = validatedFile.getName();
 			if (noExtension(name)) {
 				if (".raw".equals(ext))
 					ext = null;
@@ -152,9 +167,12 @@ public class SaveDialog {
 					fc.setDragEnabled(true);
 					fc.setTransferHandler(new DragAndDropHandler(fc));
 					if (defaultDir!=null) {
-						File f = new File(defaultDir);
-						if (f!=null)
-							fc.setCurrentDirectory(f);
+						String validatedDir = PathValidator.validateReadPath(defaultDir);
+						if (validatedDir != null) {
+							File f = new File(validatedDir);
+							if (f!=null && f.exists() && f.isDirectory())
+								fc.setCurrentDirectory(f);
+						}
 					}
 					if (defaultName!=null)
 						fc.setSelectedFile(new File(defaultName));
@@ -172,8 +190,19 @@ public class SaveDialog {
 					if (f==null)
 						Macro.abort();
 					else {
-						dir = fc.getCurrentDirectory().getPath()+File.separator;
-						name = fc.getName(f);
+						// Validate the selected file path
+						String selectedPath = f.getAbsolutePath();
+						String validatedPath = PathValidator.validateWritePath(selectedPath, defaultDir);
+						if (validatedPath == null) {
+							IJ.error("Invalid path", "The selected file path is invalid or outside the allowed directory.");
+							Macro.abort();
+							return;
+						}
+						
+						File validatedFile = new File(validatedPath);
+						dir = validatedFile.getParentFile() != null ? 
+							validatedFile.getParentFile().getPath() + File.separator : "";
+						name = validatedFile.getName();
 						if (noExtension(name)) {
 							if (".raw".equals(ext))
 								ext = null;
@@ -193,14 +222,14 @@ public class SaveDialog {
 		if (defaultName!=null)
 			fd.setFile(defaultName);
 		if (defaultDir!=null) {
-			if (IJ.isWindows() && defaultDir.contains("/")) {
-				File f = new File(defaultDir);
-				if (f.isDirectory())
-					try {
-						defaultDir = f.getCanonicalPath();
-					} catch (IOException e) {}
+			// Validate and canonicalize the default directory
+			String validatedDir = PathValidator.validateReadPath(defaultDir);
+			if (validatedDir != null) {
+				if (IJ.isWindows() && validatedDir.contains("/")) {
+					validatedDir = validatedDir.replaceAll("/","\\\\");
+				}
+				fd.setDirectory(validatedDir);
 			}
-			fd.setDirectory(defaultDir);
 		}
 		fd.show();
 		name = fd.getFile();
@@ -211,8 +240,12 @@ public class SaveDialog {
 			name = setExtension(name, ext);
 			boolean dialog = name!=null && !name.equals(origName) && IJ.isMacOSX() && !IJ.isMacro();
 			if (dialog) {
-				File f = new File( fd.getDirectory()+getFileName());
-				if (!f.exists()) dialog = false;
+				String fullPath = fd.getDirectory() + getFileName();
+				String validatedPath = PathValidator.validateWritePath(fullPath, defaultDir);
+				if (validatedPath != null) {
+					File f = new File(validatedPath);
+					if (!f.exists()) dialog = false;
+				}
 			}
 			if (dialog) {
 				Font font = new Font("SansSerif", Font.BOLD, 12);
@@ -228,6 +261,18 @@ public class SaveDialog {
 		}
 		if (IJ.debugMode) IJ.log(origName+"->"+name);
 		dir = fd.getDirectory();
+		
+		// Validate the final path
+		if (name != null) {
+			String fullPath = dir + name;
+			String validatedPath = PathValidator.validateWritePath(fullPath, defaultDir);
+			if (validatedPath == null) {
+				IJ.error("Invalid path", "The selected file path is invalid or outside the allowed directory.");
+				name = null;
+				dir = null;
+			}
+		}
+		
 		if (name==null)
 			Macro.abort();
 		fd.dispose();
