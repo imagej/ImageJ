@@ -137,7 +137,7 @@ public class IJ {
 		sf[8] = new DecimalFormat("0.00000000E0", dfs);
 		sf[9] = new DecimalFormat("0.000000000E0", dfs);
 	}
-			
+
 	static void init(ImageJ imagej, Applet theApplet) {
 		ij = imagej;
 		applet = theApplet;
@@ -455,7 +455,11 @@ public class IJ {
 		return macroRunning || Interpreter.getInstance()!=null;
 	}
 
-	/**Returns the Applet that created this ImageJ or null if running as an application.*/
+	/**
+	 * Returns the Applet that created this ImageJ or null if running as an application.
+	 * @deprecated Always returns null when running on Java 26+ due to removal of Applets.
+	 */
+	@Deprecated
 	public static java.applet.Applet getApplet() {
 		return applet;
 	}
