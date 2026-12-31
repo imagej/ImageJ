@@ -47,14 +47,27 @@ public class ThreadUtil {
 
 	/** The threadPoolExecutor holds at least as many threads for parallel execution as the number of
 	 *  processors; additional threads are added as required. These additional threads will be
-	 *  terminated if idle for 120 seconds. */
+	 *  terminated if idle for 120 seconds. The threads are daemon threads, so idle threads do not
+	 *  keep the Java Virtual Machine running when ImageJ is used as a library. */
 	public static ThreadPoolExecutor threadPoolExecutor = new ThreadPoolExecutor(
 			Runtime.getRuntime().availableProcessors(),	//minimum number of threads
 			Integer.MAX_VALUE,							//maximum number of threads
 			120,										//unused threads are terminated after this time
 			TimeUnit.SECONDS,
-			new SynchronousQueue<Runnable>()			//requests will be processed immediately (not a real queue)
+			new SynchronousQueue<Runnable>(),			//requests will be processed immediately (not a real queue)
+			new DaemonThreadFactory()
 			);
+
+	/** Creates the same threads as the default ThreadFactory, except that they are daemon threads. */
+	private static class DaemonThreadFactory implements ThreadFactory {
+		private final ThreadFactory defaultFactory = Executors.defaultThreadFactory();
+
+		public Thread newThread(Runnable r) {
+			Thread thread = defaultFactory.newThread(r);
+			thread.setDaemon(true);
+			return thread;
+		}
+	}
 
 	/** Starts all callables for parallel execution (using a ThreadPoolExecutor)
 	 *  and waits until each of them has finished.

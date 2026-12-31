@@ -6,6 +6,7 @@ import ij.Prefs;
 
 import ij.io.OpenDialog;
 import ij.io.Opener;
+import ij.io.RestrictedObjectInputStream;
 
 import java.io.BufferedInputStream;
 import java.io.File;
@@ -15,11 +16,18 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
+import java.io.Serializable;
 
 import java.lang.reflect.Method;
 
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+
 import java.rmi.Remote;
 import java.rmi.RemoteException;
+import java.rmi.server.RMIClientSocketFactory;
+import java.rmi.server.RMIServerSocketFactory;
 import java.rmi.server.UnicastRemoteObject;
 
 import java.util.Properties;
@@ -29,13 +37,24 @@ import java.util.Properties;
  * by the current user.  If such an instance is found, the arguments are
  * sent to that instance.  If no such an instance is found, listen for clients.
  *
- * No need for extra security, as the stub (and its serialization) contain
- * a hard-to-guess hash code.
+ * The stub (and its serialization) contains a hard-to-guess hash code. It is
+ * saved in a directory of the current user, since other users must neither be
+ * able to read it nor to replace it. Only connections from the same machine
+ * are accepted.
  *
  *	@author Johannes Schindelin
  */
 public class OtherInstance {
 	private static final String DELIMETER = "~!~"; // Separates macro name and argument
+	private static final String LOCALHOST = "127.0.0.1";
+
+	/** The classes accepted when reading the stub file */
+	private static final String[] STUB_CLASSES = {
+		"java.rmi.Remote", "ij.OtherInstance$ImageJInstance",	// interfaces of the stub
+		"java.lang.reflect.Proxy", "java.rmi.server.RemoteObject",
+		"java.rmi.server.RemoteObjectInvocationHandler",
+		"ij.OtherInstance$LocalSocketFactory"
+	};
 
 	interface ImageJInstance extends Remote {
 		void sendArgument(String arg) throws RemoteException;
@@ -71,18 +90,51 @@ public class OtherInstance {
 		}
 	}
 
+	/** Creates sockets that can be only used for connections within this machine.
+	 *  It is part of the stub, thus also used by the client. */
+	static class LocalSocketFactory implements RMIClientSocketFactory, RMIServerSocketFactory, Serializable {
+		private static final long serialVersionUID = 1L;
+
+		public Socket createSocket(String host, int port) throws IOException {
+			return new Socket(InetAddress.getByName(LOCALHOST), port);	// ignores 'host'
+		}
+
+		public ServerSocket createServerSocket(int port) throws IOException {
+			return new ServerSocket(port, 0, InetAddress.getByName(LOCALHOST));
+		}
+
+		public boolean equals(Object obj) {
+			return obj instanceof LocalSocketFactory;
+		}
+
+		public int hashCode() {
+			return LocalSocketFactory.class.hashCode();
+		}
+	}
+
+	/** Returns the directory for the stub file, which is in the user's home directory. Prefs.getPrefsDir()
+	 *  is not suitable; it may return the current directory or the ImageJ directory. */
+	private static File getStubDirectory() {
+		String home = System.getProperty("user.home");
+		return new File(home, IJ.isMacOSX()?"Library/Preferences":".imagej");
+	}
+
 	public static String getStubPath() {
 		String display = System.getenv("DISPLAY");
 		if (display!=null) {
 			display = display.replace(':', '_');
 			display = display.replace('/', '_');
 		}
-		String tmpDir = System.getProperty("java.io.tmpdir");
-		tmpDir = IJ.addSeparator(tmpDir);
-		return tmpDir + "ImageJ-"
-			+ System.getProperty("user.name") + "-"
+		String host = "";
+		try { // the home directory may be shared by several machines
+			host = InetAddress.getLocalHost().getHostName() + "-";
+		} catch (IOException e) { /* ignore */ }
+		String name = "ImageJ-"
+			+ System.getProperty("user.name") + "-" + host
 			+ (display == null ? "" : display + "-")
 			+ ImageJ.getPort() + ".stub";
+		name = name.replaceAll("[^\\w.\\-]", "_");
+		return new File(getStubDirectory(), name).getPath();
 	}
 
 	public static void makeFilePrivate(String path) {
@@ -126,8 +178,13 @@ public class OtherInstance {
 		String file = getStubPath();
 		try {
 			FileInputStream in = new FileInputStream(file);
-			ImageJInstance instance = (ImageJInstance) new ObjectInputStream(in).readObject();
-			in.close();
+			ImageJInstance instance = null;
+			try {
+				ObjectInputStream ois = new RestrictedObjectInputStream(in, STUB_CLASSES);
+				instance = (ImageJInstance)ois.readObject();
+			} finally {
+				in.close();
+			}
 			if (instance==null)
 				return false;
 			instance.sendArgument("user.dir "+System.getProperty("user.dir"));
@@ -178,14 +235,32 @@ public class OtherInstance {
 			System.err.println("OtherInstance: starting server");
 		try {
 			implementation = new Implementation();
-			stub = (ImageJInstance)UnicastRemoteObject.exportObject(implementation, 0);
+			LocalSocketFactory socketFactory = new LocalSocketFactory();
+			stub = (ImageJInstance)UnicastRemoteObject.exportObject(implementation, 0, socketFactory, socketFactory);
 
 			// Write serialized object
-			String path = getStubPath();
-			FileOutputStream out = new FileOutputStream(path);
-			makeFilePrivate(path);
-			new ObjectOutputStream(out).writeObject(stub);
-			out.close();
+			File file = new File(getStubPath());
+			File dir = file.getParentFile();
+			if (!dir.exists())
+				dir.mkdirs();
+			// The file gets its final name when it is private and complete
+			File tmpFile = File.createTempFile("ImageJ-", ".tmp", dir);
+			try {
+				FileOutputStream out = new FileOutputStream(tmpFile);
+				try {
+					makeFilePrivate(tmpFile.getPath());
+					ObjectOutputStream oos = new ObjectOutputStream(out);
+					oos.writeObject(stub);
+					oos.flush();
+				} finally {
+					out.close();
+				}
+				if (!tmpFile.renameTo(file))
+					throw new IOException("Cannot create "+file);
+				file.deleteOnExit();
+			} finally {
+				tmpFile.delete(); // does nothing if renamed
+			}
 
 			if (IJ.debugMode)
 				System.err.println("OtherInstance: server ready");
