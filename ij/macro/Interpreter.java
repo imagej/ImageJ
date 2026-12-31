@@ -2274,7 +2274,7 @@ public class Interpreter implements MacroConstants {
 			for (int i = 0; i < activeCount; i++) { 
 				String name = threads[i].getName(); 
 				if (name!=null && name.endsWith("Macro$"))
-					threads[i].stop(); 
+								threads[i].interrupt(); // Use interrupt instead of deprecated stop()
 			}
 		} catch (Throwable e) {
 		}

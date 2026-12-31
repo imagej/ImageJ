@@ -55,7 +55,13 @@ public class OpenDialog {
 			this.title = title;
 			recordPath = true;
 		} else {
-			decodePath(path);
+			// Validate the path to prevent path traversal attacks
+			String validatedPath = PathValidator.validateReadPath(path);
+			if (validatedPath == null) {
+				IJ.error("Invalid path", "The specified path is invalid or inaccessible.");
+				return;
+			}
+			decodePath(validatedPath);
 			recordPath = IJ.macroRunning();
 		}
 		IJ.register(OpenDialog.class);
@@ -108,10 +114,16 @@ public class OpenDialog {
 		fc.setDialogTitle(title);
 		fc.setDragEnabled(true);
 		fc.setTransferHandler(new DragAndDropHandler(fc));
+		fc.setFileSelectionMode(JFileChooser.FILES_AND_DIRECTORIES);
 		File fdir = null;
-		if (path!=null)
-			fdir = new File(path);
-		if (fdir!=null)
+		if (path!=null) {
+			// Validate the base directory
+			String validatedDir = PathValidator.validateReadPath(path);
+			if (validatedDir != null) {
+				fdir = new File(validatedDir);
+			}
+		}
+		if (fdir!=null && fdir.exists() && fdir.isDirectory())
 			fc.setCurrentDirectory(fdir);
 		if (fileName!=null)
 			fc.setSelectedFile(new File(fileName));
@@ -121,8 +133,19 @@ public class OpenDialog {
 		File file = fc.getSelectedFile();
 		if (file==null)
 			{Macro.abort(); return;}
-		name = file.getName();
-		dir = fc.getCurrentDirectory().getPath()+File.separator;
+		
+		// Validate the selected file path
+		String selectedPath = file.getAbsolutePath();
+		String validatedPath = PathValidator.validateReadPath(selectedPath);
+		if (validatedPath == null) {
+			IJ.error("Invalid file", "The selected file path is invalid or inaccessible.");
+			{Macro.abort(); return;}
+		}
+		
+		File validatedFile = new File(validatedPath);
+		name = validatedFile.getName();
+		dir = validatedFile.getParentFile() != null ? 
+			validatedFile.getParentFile().getPath() + File.separator : "";
 	}
 
 	// Run JFileChooser on event dispatch thread to avoid deadlocks
@@ -135,10 +158,15 @@ public class OpenDialog {
 				fc.setDialogTitle(title);
 				fc.setDragEnabled(true);
 				fc.setTransferHandler(new DragAndDropHandler(fc));
+				fc.setFileSelectionMode(JFileChooser.FILES_AND_DIRECTORIES);
 				File fdir = null;
-				if (path!=null)
-					fdir = new File(path);
-				if (fdir!=null)
+				if (path!=null) {
+					String validatedDir = PathValidator.validateReadPath(path);
+					if (validatedDir != null) {
+						fdir = new File(validatedDir);
+					}
+				}
+				if (fdir!=null && fdir.exists() && fdir.isDirectory())
 					fc.setCurrentDirectory(fdir);
 				if (fileName!=null)
 					fc.setSelectedFile(new File(fileName));
@@ -148,8 +176,22 @@ public class OpenDialog {
 				File file = fc.getSelectedFile();
 				if (file==null && isMacro)
 					{Interpreter.abort(); return;}
-				name = file.getName();
-				dir = fc.getCurrentDirectory().getPath()+File.separator;
+				
+				// Validate the selected file path
+				if (file != null) {
+					String selectedPath = file.getAbsolutePath();
+					String validatedPath = PathValidator.validateReadPath(selectedPath);
+					if (validatedPath == null) {
+						IJ.error("Invalid file", "The selected file path is invalid or inaccessible.");
+						if (isMacro) {Interpreter.abort(); return;}
+						else {Macro.abort(); return;}
+					}
+					
+					File validatedFile = new File(validatedPath);
+					name = validatedFile.getName();
+					dir = validatedFile.getParentFile() != null ? 
+						validatedFile.getParentFile().getPath() + File.separator : "";
+				}
 				}
 			});
 		} catch (Exception e) {}
@@ -171,9 +213,16 @@ public class OpenDialog {
 		}
 		FileDialog fd = new FileDialog(parent, title);
 		if (path!=null) {
-			if (IJ.isWindows() && path.contains("/"))
-				path = path.replaceAll("/","\\\\"); // work around FileDialog.setDirectory() bug
-			fd.setDirectory(path);
+			// Validate the base directory
+			String validatedPath = PathValidator.validateReadPath(path);
+			if (validatedPath != null) {
+				String dirPath = PathValidator.getParentDirectory(validatedPath);
+				if (dirPath != null && PathValidator.isAccessibleDirectory(dirPath)) {
+					if (IJ.isWindows() && dirPath.contains("/"))
+						dirPath = dirPath.replaceAll("/","\\\\"); // work around FileDialog.setDirectory() bug
+					fd.setDirectory(dirPath);
+				}
+			}
 		}
 		if (fileName!=null)
 			fd.setFile(fileName);
@@ -183,8 +232,18 @@ public class OpenDialog {
 			if (IJ.isMacOSX())
 				System.setProperty("apple.awt.fileDialogForDirectories", "false");
 			Macro.abort();
-		} else
+		} else {
 			dir = fd.getDirectory();
+			// Validate the constructed path
+			String fullPath = dir + name;
+			String validatedPath = PathValidator.validateReadPath(fullPath);
+			if (validatedPath == null) {
+				IJ.error("Invalid file", "The selected file path is invalid or inaccessible.");
+				Macro.abort();
+				dir = null;
+				name = null;
+			}
+		}
 	}
 
 	void decodePath(String path) {
